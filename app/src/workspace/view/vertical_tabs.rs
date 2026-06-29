@@ -1660,7 +1660,9 @@ fn render_workspace_pill(
     active: bool,
     accent: Option<ColorU>,
     on_click: WorkspaceAction,
-    on_right_click: Option<WorkspaceAction>,
+    // When set, right-clicking the pill opens its context menu (Rename / Set
+    // color / Delete) for this workspace group, anchored at the pointer.
+    context_menu_group_id: Option<TabGroupId>,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -1693,9 +1695,12 @@ fn render_workspace_pill(
     .on_click(move |ctx, _, _| {
         ctx.dispatch_typed_action(on_click.clone());
     })
-    .on_right_click(move |ctx, _, _| {
-        if let Some(action) = on_right_click.clone() {
-            ctx.dispatch_typed_action(action);
+    .on_right_click(move |ctx, _, position| {
+        if let Some(group_id) = context_menu_group_id {
+            ctx.dispatch_typed_action(WorkspaceAction::ToggleWorkspacePillContextMenu {
+                group_id,
+                position,
+            });
         }
     })
     .with_cursor(Cursor::PointingHand)
@@ -1742,8 +1747,9 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
             active_id == Some(id),
             accent,
             WorkspaceAction::SelectWorkspace(Some(id)),
-            // Right-click a pill to rename it (reuses the tab-group rename editor).
-            Some(WorkspaceAction::RenameWorkspace(id)),
+            // Right-click a pill opens its context menu (Rename / Set color /
+            // Delete), reusing the tab-group right-click menu pipeline.
+            Some(id),
             appearance,
         ));
     }

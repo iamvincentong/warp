@@ -267,8 +267,14 @@ pub enum WorkspaceAction {
     RenameWorkspace(TabGroupId),
     /// Opens the color picker for the given workspace pill.
     SetWorkspaceColor(TabGroupId),
-    /// Deletes the given workspace (handler lands in T7).
+    /// Deletes the given workspace.
     DeleteWorkspace(TabGroupId),
+    /// Opens the right-click context menu for a workspace pill (Rename / Set
+    /// color / Delete) anchored at the pointer.
+    ToggleWorkspacePillContextMenu {
+        group_id: TabGroupId,
+        position: Vector2F,
+    },
     AddDefaultTab,
     AddTerminalTab {
         hide_homepage: bool,
@@ -1038,6 +1044,7 @@ impl WorkspaceAction {
             | ToggleTabRightClickMenu { .. }
             | ToggleTabSelectionRightClickMenu { .. }
             | ToggleTabGroupRightClickMenu { .. }
+            | ToggleWorkspacePillContextMenu { .. }
             | ToggleVerticalTabsPaneContextMenu { .. }
             | OpenNewSessionMenu { .. }
             | ToggleTabConfigsMenu

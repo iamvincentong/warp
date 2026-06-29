@@ -4329,6 +4329,63 @@ fn active_workspace_survives_snapshot_round_trip() {
     });
 }
 
+#[test]
+fn delete_workspace_unassigns_members_and_resets_active() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // mock_workspace starts with 1 tab; add a second for two members.
+            workspace.add_terminal_tab(false, ctx);
+            assert_eq!(workspace.tab_count(), 2);
+
+            let id = workspace.new_workspace(ctx);
+            workspace.assign_tab_to_group(0, Some(id), ctx);
+            workspace.assign_tab_to_group(1, Some(id), ctx);
+            workspace.set_active_workspace_id(Some(id), ctx);
+
+            workspace.delete_workspace(id, ctx);
+
+            assert!(
+                workspace.tabs.iter().all(|t| t.group_id != Some(id)),
+                "members unassigned"
+            );
+            assert!(
+                !workspace.tab_groups.contains_key(&id),
+                "group row removed"
+            );
+            assert_eq!(
+                workspace.active_workspace_id(),
+                None,
+                "active reset to ALL"
+            );
+        });
+    });
+}
+
+#[test]
+fn delete_inactive_workspace_keeps_active() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let a = workspace.new_workspace(ctx);
+            let b = workspace.new_workspace(ctx);
+            workspace.set_active_workspace_id(Some(a), ctx);
+            workspace.delete_workspace(b, ctx);
+            assert_eq!(
+                workspace.active_workspace_id(),
+                Some(a),
+                "unrelated active unchanged"
+            );
+        });
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Task 4: ALL-view drag guard (`ws_drag_rejected`).
 //

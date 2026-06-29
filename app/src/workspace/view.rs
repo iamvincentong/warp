@@ -7074,10 +7074,31 @@ impl Workspace {
         id
     }
 
-    /// Deletes the given workspace. Replaced by the real implementation in T7;
-    /// stubbed here so the `DeleteWorkspace` pill action compiles and is wired.
-    // TODO(T7): replace this stub with real workspace deletion semantics.
-    fn delete_workspace(&mut self, _id: TabGroupId, _ctx: &mut ViewContext<Self>) {}
+    /// Deletes the given workspace: unassigns all its members back to ALL,
+    /// removes the (now empty) group row, and resets the active pill to ALL if
+    /// this workspace was active.
+    fn delete_workspace(&mut self, id: TabGroupId, ctx: &mut ViewContext<Self>) {
+        // 1. Unassign all members (group_id = None). Collect indices first to
+        //    satisfy the borrow checker; assign_tab_to_group takes &mut self.
+        let member_indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.group_id == Some(id))
+            .map(|(i, _)| i)
+            .collect();
+        for idx in member_indices {
+            self.assign_tab_to_group(idx, None, ctx);
+        }
+        // 2. Remove the group row (now empty). Harmless no-op if assign already
+        //    pruned it; kept for clarity and the no-members case.
+        self.tab_groups.remove(&id);
+        // 3. If it was the active pill, reset to ALL.
+        if self.active_workspace_id == Some(id) {
+            self.active_workspace_id = None;
+        }
+        ctx.notify();
+    }
 
     /// Workspace ids in canonical (block / pill / snapshot) order: by first-member
     /// index in self.tabs. Empty groups sort to the end by insertion-stable order.
@@ -7732,6 +7753,72 @@ impl Workspace {
         self.show_tab_right_click_menu = None;
         self.hide_move_to_group_sidecar(ctx);
         self.show_tab_group_right_click_menu = Some((group_id, anchor));
+        ctx.focus(&self.tab_right_click_menu);
+        ctx.notify();
+    }
+
+    /// Builds the workspace-pill right-click menu items: Rename, the shared
+    /// dot-based color picker (reusing the per-group color flow), and Delete.
+    fn workspace_pill_menu_items(
+        &self,
+        group_id: TabGroupId,
+        terminal_colors: AnsiColors,
+    ) -> Vec<MenuItem<WorkspaceAction>> {
+        // Reuse the exact color picker the tab-group menu uses; `Group` target
+        // dispatches `ToggleTabGroupColor`, the real per-group recolor.
+        let effective_color = self
+            .tab_groups
+            .get(&group_id)
+            .and_then(|g| g.color.resolve(None));
+        let color_section = color_picker_menu_items(
+            effective_color,
+            terminal_colors,
+            ColorPickerTarget::Group { group_id },
+        );
+
+        let mut menu_items = vec![
+            MenuItemFields::new("Rename")
+                .with_on_select_action(WorkspaceAction::RenameWorkspace(group_id))
+                .into_item(),
+        ];
+        menu_items.push(MenuItem::Separator);
+        menu_items.extend(color_section);
+        menu_items.push(MenuItem::Separator);
+        menu_items.push(
+            MenuItemFields::new("Delete")
+                .with_on_select_action(WorkspaceAction::DeleteWorkspace(group_id))
+                .into_item(),
+        );
+        menu_items
+    }
+
+    /// Opens (or closes) the workspace-pill context menu at the pointer. Reuses
+    /// the tab-group right-click menu entity, state, and overlay rendering — a
+    /// workspace IS a tab group, so the same Pointer-anchored pipeline applies.
+    pub fn toggle_workspace_pill_context_menu(
+        &mut self,
+        group_id: TabGroupId,
+        position: Vector2F,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.show_tab_group_right_click_menu.is_some() {
+            self.show_tab_group_right_click_menu = None;
+            ctx.notify();
+            return;
+        }
+        if !self.tab_groups.contains_key(&group_id) {
+            return;
+        }
+
+        let terminal_colors = Appearance::as_ref(ctx).theme().terminal_colors().normal;
+        let menu_items = self.workspace_pill_menu_items(group_id, terminal_colors);
+        ctx.update_view(&self.tab_right_click_menu, |context_menu, view_ctx| {
+            context_menu.set_items(menu_items, view_ctx);
+        });
+        self.show_tab_right_click_menu = None;
+        self.hide_move_to_group_sidecar(ctx);
+        self.show_tab_group_right_click_menu =
+            Some((group_id, TabContextMenuAnchor::Pointer(position)));
         ctx.focus(&self.tab_right_click_menu);
         ctx.notify();
     }
@@ -23828,16 +23915,17 @@ impl TypedActionView for Workspace {
             // Reuse the existing tab-group inline rename editor — a workspace IS
             // a tab group, so renaming the group renames the pill.
             RenameWorkspace(id) => self.rename_tab_group(*id, ctx),
-            // Reuse the existing per-group color flow. `set_tab_group_color`
-            // owns the group's `color` (the same field the pill tints from).
-            // The full dot picker is surfaced via the group right-click menu;
-            // here we toggle the group's manual color override off so the pill
-            // returns to its default tint, matching the group color semantics.
+            // Surface the real per-group color picker (the same dot-based
+            // selector the tab-group menu uses) by opening the pill context
+            // menu, which contains the live picker section. Each dot dispatches
+            // `ToggleTabGroupColor`, recoloring the workspace's group.
             SetWorkspaceColor(id) => {
-                self.set_tab_group_color(*id, SelectedTabColor::Unset, ctx)
+                self.toggle_workspace_pill_context_menu(*id, Vector2F::zero(), ctx)
             }
-            // T7 adds `delete_workspace`; stub keeps the action wired until then.
             DeleteWorkspace(id) => self.delete_workspace(*id, ctx),
+            ToggleWorkspacePillContextMenu { group_id, position } => {
+                self.toggle_workspace_pill_context_menu(*group_id, *position, ctx)
+            }
             CloseTabsOutsideGroup(group_id) => self.close_tabs_outside_group(*group_id, ctx),
             CloseTabsAboveGroup(group_id) => self.close_tabs_above_group(*group_id, ctx),
             CloseTabsBelowGroup(group_id) => self.close_tabs_below_group(*group_id, ctx),
