@@ -55,11 +55,9 @@ concept — not a parallel system.
   (`tab_group.rs`); in the DB, `tab_groups.id` is `Integer` (non-null PK,
   `schema.rs:359`) and `tabs.tab_group_id` is `Nullable<Integer>`
   (`schema.rs:374`). The new `active_tab_group_id` `windows` column is
-  `Nullable<Integer>` referencing `tab_groups.id`. The existing persistence layer
-  already maps between them for grouped tabs today — the new `active_tab_group_id`
-  column reuses that **same** Uuid↔Integer mapping path; no new identity scheme
-  is introduced. The implementation must route the active-workspace id through
-  the existing group-id (de)serialization, not invent a parallel one.
+  `Nullable<Integer>` referencing `tab_groups.id`. Because DB row ids are minted
+  fresh on load, the *in-memory* active workspace is carried across restart as a
+  **group ordinal**, not a Uuid — see Persistence for the ordinal round-trip.
 - **One global tab order with a contiguity invariant.** There is a single
   `Workspace.tabs: Vec<TabData>` (`app/src/workspace/view.rs`). Tabs sharing a
   `group_id` occupy a **contiguous run** in that Vec. Since workspace = group,
@@ -166,9 +164,17 @@ does *write* the existing `pinned`/`collapsed` columns (see below).
   Restored on window reopen so the drawer returns to the last-selected workspace.
 
 `WindowSnapshot` (`app/src/app_state.rs`) already carries `tab_groups: Vec<TabGroupSnapshot>`
-and per-tab `group_id`; extend it with `active_tab_group_id: Option<TabGroupId>`
-(the in-memory `active_workspace_id`; `None` = `ALL`), serialized through the
-existing group-id Uuid↔Integer mapping noted in the Model section.
+and per-tab `group_id`; extend it with `active_workspace_ordinal: Option<usize>`
+(`None` = `ALL`). **Why an ordinal, not a `TabGroupId`:** the load path
+(`sqlite.rs`) mints a *fresh* `TabGroupId` per `tab_groups` row on every load
+(`TabGroupId::new()`), so a `Uuid` is not stable across restarts and cannot be
+persisted directly. Instead persist the active workspace's **index into the
+canonically-ordered `tab_groups`** (order = by first-member index in `self.tabs`).
+The DB `windows.active_tab_group_id` column stores the resolved row id at write
+time (set via UPDATE-after-insert, since the window row predates the tab_groups
+rows); on load the row id is converted back to its ordinal, then to the freshly
+minted `TabGroupId`. This supersedes any earlier "reuse the Uuid↔Integer mapping
+as `Option<TabGroupId>`" framing.
 
 ## UI
 

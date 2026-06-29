@@ -142,17 +142,23 @@ fn active_workspace_ordinal_round_trips() {
 Run: `cargo test -p app active_workspace_ordinal_round_trips`
 Expected: FAIL (field/logic not wired).
 
-- [ ] **Step 4: Write on persist**
+- [ ] **Step 4: Write on persist (UPDATE-after-insert — order matters)**
 
-In the window-insert path of `sqlite.rs` (where `tab_group_row_ids: HashMap<TabGroupId, i32>` is built, ~934-966), after the tab_groups rows are inserted and `tab_group_row_ids` is populated, resolve the ordinal to a row id and set it on the window row:
+Important ordering constraint in `sqlite.rs`: the `windows` row is **inserted first** (~896-917), *before* the `tab_groups` rows exist (they need `window_id`). So `active_tab_group_id` **cannot** be set on the initial `NewWindow` value — the target row id isn't known yet. Set `active_tab_group_id: None` on the `NewWindow` at insert time, then **UPDATE the window row after** `tab_group_row_ids` is built (~936-966):
 ```rust
-// Resolve the active workspace ordinal -> inserted row id.
-let active_tab_group_id: Option<i32> = window
+// After tab_groups are inserted and tab_group_row_ids is populated:
+let resolved_active: Option<i32> = window
     .active_workspace_ordinal
     .and_then(|ord| window.tab_groups.get(ord))
     .and_then(|group| tab_group_row_ids.get(&group.id).copied());
+if let Some(active_id) = resolved_active {
+    use schema::windows::dsl as w;
+    diesel::update(w::windows.filter(w::id.eq(window_id)))
+        .set(w::active_tab_group_id.eq(active_id))
+        .execute(conn)?;
+}
+// (No UPDATE needed for the None/ALL case — the column defaults to NULL.)
 ```
-Include `active_tab_group_id` in the `NewWindow` value written for this window (the window row is inserted in this same function — set the field there).
 
 - [ ] **Step 5: Read on load**
 
@@ -240,9 +246,7 @@ pub(crate) fn set_active_workspace_id(
 }
 
 fn new_workspace(&mut self, ctx: &mut ViewContext<Self>) -> TabGroupId {
-    let mut group = TabGroup::new(); // already pinned=false, collapsed=false
-    group.pinned = false;
-    group.collapsed = false;
+    let group = TabGroup::new(); // pinned=false, collapsed=false by construction
     let id = group.id;
     self.tab_groups.insert(id, group);
     ctx.notify();
@@ -257,15 +261,25 @@ Expected: PASS.
 
 - [ ] **Step 6: Wire snapshot save/restore**
 
-In the method that builds a `WindowSnapshot` from a `Workspace`, set:
+**Single canonical ordering (critical):** the ordinal, the `tab_groups: Vec<TabGroupSnapshot>` order, and the pill/block order (T5/T6) must ALL be the same sequence — `tab_groups` sorted by each group's **first-member index in `self.tabs`** (ungrouped/empty groups last). Define one helper and use it everywhere:
 ```rust
-active_workspace_ordinal: self.active_workspace_id.and_then(|active| {
-    // tab_groups snapshot order is the iteration order used just above;
-    // compute the ordinal against that same ordered Vec.
-    ordered_group_ids.iter().position(|gid| *gid == active)
-}),
+/// Workspace ids in canonical (block / pill / snapshot) order: by first-member
+/// index in self.tabs. Empty groups sort to the end by insertion-stable order.
+fn ordered_workspace_ids(&self) -> Vec<TabGroupId> {
+    let mut ids: Vec<TabGroupId> = self.tab_groups.keys().copied().collect();
+    ids.sort_by_key(|gid| {
+        self.tabs.iter().position(|t| t.group_id == Some(*gid)).unwrap_or(usize::MAX)
+    });
+    ids
+}
 ```
-where `ordered_group_ids` is the id sequence used to build `tab_groups: Vec<TabGroupSnapshot>` (compute both from the same iteration so ordinals line up).
+Build the snapshot `tab_groups` Vec by mapping `ordered_workspace_ids()`, and set:
+```rust
+let ordered = self.ordered_workspace_ids();
+// ... tab_groups: ordered.iter().map(|gid| snapshot_for(*gid)).collect() ...
+active_workspace_ordinal: self.active_workspace_id
+    .and_then(|active| ordered.iter().position(|gid| *gid == active)),
+```
 
 In the restore method (snapshot → Workspace), after `tab_groups` are reconstructed:
 ```rust
@@ -360,20 +374,29 @@ Run: `cargo test -p app all_view_`
 Expected: the `rejects_*` tests FAIL (today's code reassigns).
 
 - [ ] **Step 3: Add the helper**
+
+The guard must reject only when the *source* is a genuine workspace member — an **unpinned, non-collapsed** group. This is what keeps it from regressing existing grouped-tab drags (pinned groups, collapsed groups) which default `active_workspace_id == None` would otherwise trip:
 ```rust
 /// In the ALL view, reject any drag that would change a *workspace member's*
-/// group membership. Ungrouped sources (source_group == None) may still join a
-/// group; within-group reorders are unaffected.
+/// group membership. Only applies when the source tab belongs to an unpinned,
+/// non-collapsed group (i.e. a real workspace) — pinned/collapsed groups keep
+/// their existing drag behavior. Ungrouped sources may still join a group;
+/// within-group reorders are unaffected.
 fn ws_drag_rejected(
     &self,
     source_group: Option<TabGroupId>,
     would_change_membership: bool,
 ) -> bool {
-    self.active_workspace_id.is_none()
-        && source_group.is_some()
-        && would_change_membership
+    if !FeatureFlag::GroupedTabs.is_enabled() || self.active_workspace_id.is_some() {
+        return false;
+    }
+    let source_is_workspace = source_group
+        .and_then(|gid| self.tab_groups.get(&gid))
+        .is_some_and(|g| !g.pinned && !g.collapsed);
+    source_is_workspace && would_change_membership
 }
 ```
+> Note: `active_workspace_id.is_some()` returning `false` here means "a pill is active, not ALL" — in that filtered view the drawer only shows one workspace's members, so cross-membership drags can't be expressed; the guard is only needed in ALL.
 
 - [ ] **Step 4: Guard the membership branch**
 
@@ -389,16 +412,19 @@ if self.ws_drag_rejected(source_group, /* would_change_membership */ true) {
 
 - [ ] **Step 5: Guard the swap fallthrough**
 
-At the swap path (~28195), after `new_index` is computed and before `self.tabs.swap(new_index, current_index)` (28231), reject a swap that would move a member across a block boundary in ALL:
+At the swap path, the guard must be the **last** check before `self.tabs.swap(new_index, current_index)` — specifically **after** both the existing pinned-mismatch early-return AND the `neighbor_collapsed_group` hop block (the block that calls `hop_tab_to_index` and `return`s). Placing it earlier would preempt the legitimate collapsed-group hop. Insert immediately before `self.tabs.swap(...)`:
 ```rust
+// LAST check before the swap — after the pinned-mismatch return and the
+// neighbor_collapsed_group hop block, so those legitimate paths still run.
 let dragged_group = self.tabs[current_index].group_id;
 let neighbor_group = self.tabs.get(new_index).and_then(|t| t.group_id);
 let crosses_membership = dragged_group != neighbor_group;
 if self.ws_drag_rejected(dragged_group, crosses_membership) {
     return;
 }
+
+self.tabs.swap(new_index, current_index);
 ```
-> Place this after the existing pinned-mismatch and collapsed-group hop checks, immediately before `self.tabs.swap(...)`.
 
 - [ ] **Step 6: Run the matrix to verify pass**
 
@@ -408,7 +434,7 @@ Expected: all PASS.
 - [ ] **Step 7: Regression — grouped-tab drag tests still pass**
 
 Run: `cargo test -p app on_tab_drag`
-Expected: existing drag tests PASS (guard is inert when a workspace pill is active is *not* the case here — but it's inert whenever `active_workspace_id.is_none()` AND source is ungrouped, and existing tests don't set `active_workspace_id`, so default `None` + grouped source could trip them). If any existing test regresses, it is exercising cross-group drag with no active-workspace concept — gate that test's expectation or set `active_workspace_id` appropriately; do NOT weaken the guard.
+Expected: existing drag tests PASS. The guard is scoped (Step 3) to a source belonging to an **unpinned, non-collapsed** group, so existing tests exercising pinned/collapsed-group drags are unaffected. If a pre-existing test drags an *unpinned non-collapsed* grouped tab across a boundary and asserts the old reassign behavior, that test encodes pre-workspace semantics that the spec intentionally changes — update that single test's expectation to the new reject behavior (do not weaken the guard). Note any such test in the commit message.
 
 - [ ] **Step 8: Commit**
 ```bash
@@ -455,7 +481,7 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
     // ... build with existing pill/button element helpers in this file ...
 }
 ```
-> Pill order: compute `ordered_group_ids` = `tab_groups` keys sorted by the index of their first member in `workspace.tabs` (ungrouped/empty groups sort last). This keeps pill order aligned with block order in ALL.
+> Pill order: use `workspace.ordered_workspace_ids()` (T3 Step 6) — the single canonical ordering shared by snapshot save and block order. Do not re-derive a separate sort here.
 > Color: use `group.color.resolve(None)` → tint via the existing button theme; do not author a new theme.
 
 - [ ] **Step 3: Handle the actions**
