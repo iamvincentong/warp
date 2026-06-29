@@ -258,6 +258,17 @@ pub enum WorkspaceAction {
     PinActiveTabGroup,
     /// Unpins the active tab's group.
     UnpinActiveTabGroup,
+    // ── Tab Workspaces: pill switcher strip (vertical-tabs drawer) ──────────
+    /// Selects the active workspace pill. `None` selects the `ALL` pill.
+    SelectWorkspace(Option<TabGroupId>),
+    /// Creates a new workspace and makes it the active pill.
+    CreateWorkspace,
+    /// Opens the inline rename editor for the given workspace pill.
+    RenameWorkspace(TabGroupId),
+    /// Opens the color picker for the given workspace pill.
+    SetWorkspaceColor(TabGroupId),
+    /// Deletes the given workspace (handler lands in T7).
+    DeleteWorkspace(TabGroupId),
     AddDefaultTab,
     AddTerminalTab {
         hide_homepage: bool,
@@ -937,6 +948,10 @@ impl WorkspaceAction {
             | CloseTabGroup(_)
             | ToggleTabGroupCollapsed(_)
             | RenameTabGroup(_)
+            | CreateWorkspace
+            | RenameWorkspace(_)
+            | SetWorkspaceColor(_)
+            | DeleteWorkspace(_)
             | NewTabGroupFromTab(_)
             | MoveTabToGroup { .. }
             | RemoveTabFromGroup(_)
@@ -1218,6 +1233,9 @@ impl WorkspaceAction {
             #[cfg(feature = "local_fs")]
             FileDeleted { .. } => false, // File deletion doesn't change workspace state
             OpenEnvironmentManagementPane => false,
+            // Selecting a workspace pill only changes ephemeral active-pill UI
+            // state, not persisted workspace contents.
+            SelectWorkspace(_) => false,
             #[cfg(target_os = "linux")]
             DismissWaylandCrashRecoveryBannerAndOpenLink => false,
             #[cfg(target_family = "wasm")]

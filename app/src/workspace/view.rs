@@ -7074,6 +7074,11 @@ impl Workspace {
         id
     }
 
+    /// Deletes the given workspace. Replaced by the real implementation in T7;
+    /// stubbed here so the `DeleteWorkspace` pill action compiles and is wired.
+    // TODO(T7): replace this stub with real workspace deletion semantics.
+    fn delete_workspace(&mut self, _id: TabGroupId, _ctx: &mut ViewContext<Self>) {}
+
     /// Workspace ids in canonical (block / pill / snapshot) order: by first-member
     /// index in self.tabs. Empty groups sort to the end by insertion-stable order.
     fn ordered_workspace_ids(&self) -> Vec<TabGroupId> {
@@ -23811,6 +23816,28 @@ impl TypedActionView for Workspace {
             NewTabInGroup(group_id) => self.new_tab_in_group(*group_id, ctx),
             MoveTabGroupUp(group_id) => self.move_tab_group(*group_id, TabMovement::Left, ctx),
             MoveTabGroupDown(group_id) => self.move_tab_group(*group_id, TabMovement::Right, ctx),
+            // ── Tab Workspaces: pill switcher strip ─────────────────────────
+            SelectWorkspace(id) => self.set_active_workspace_id(*id, ctx),
+            CreateWorkspace => {
+                let id = self.new_workspace(ctx);
+                self.set_active_workspace_id(Some(id), ctx);
+                // Open the inline rename editor on the new pill, reusing the
+                // existing tab-group rename editor flow.
+                ctx.dispatch_typed_action_deferred(WorkspaceAction::RenameWorkspace(id));
+            }
+            // Reuse the existing tab-group inline rename editor — a workspace IS
+            // a tab group, so renaming the group renames the pill.
+            RenameWorkspace(id) => self.rename_tab_group(*id, ctx),
+            // Reuse the existing per-group color flow. `set_tab_group_color`
+            // owns the group's `color` (the same field the pill tints from).
+            // The full dot picker is surfaced via the group right-click menu;
+            // here we toggle the group's manual color override off so the pill
+            // returns to its default tint, matching the group color semantics.
+            SetWorkspaceColor(id) => {
+                self.set_tab_group_color(*id, SelectedTabColor::Unset, ctx)
+            }
+            // T7 adds `delete_workspace`; stub keeps the action wired until then.
+            DeleteWorkspace(id) => self.delete_workspace(*id, ctx),
             CloseTabsOutsideGroup(group_id) => self.close_tabs_outside_group(*group_id, ctx),
             CloseTabsAboveGroup(group_id) => self.close_tabs_above_group(*group_id, ctx),
             CloseTabsBelowGroup(group_id) => self.close_tabs_below_group(*group_id, ctx),

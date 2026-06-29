@@ -1648,6 +1648,125 @@ fn render_new_tab_button(
     .finish()
 }
 
+/// Builds a single pill button for the workspace switcher strip.
+///
+/// Reuses the same plain `Hoverable` + `Container` chrome as the existing
+/// `render_settings_button` / `render_new_tab_button` helpers in this file — no
+/// `ActionButtonTheme` is introduced. The active pill is tinted with the
+/// workspace's resolved `SelectedTabColor` (via the standard terminal-color
+/// accessor) so it matches the group's color elsewhere in the UI.
+fn render_workspace_pill(
+    label: String,
+    active: bool,
+    accent: Option<ColorU>,
+    on_click: WorkspaceAction,
+    on_right_click: Option<WorkspaceAction>,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let main_text = theme.main_text_color(theme.background());
+    let sub_text = theme.sub_text_color(theme.background());
+
+    let mouse_state = MouseStateHandle::default();
+    Hoverable::new(mouse_state, move |hover_state| {
+        let text_color = if active { main_text } else { sub_text };
+        let text = Text::new_inline(label.clone(), appearance.ui_font_family(), 12.)
+            .with_color(text_color.into())
+            .finish();
+
+        let background = if active {
+            accent
+                .map(|c| ThemeFill::Solid(ColorU::new(c.r, c.g, c.b, 56)))
+                .unwrap_or_else(|| internal_colors::fg_overlay_3(theme))
+        } else if hover_state.is_hovered() {
+            internal_colors::fg_overlay_2(theme)
+        } else {
+            ThemeFill::Solid(ColorU::transparent_black())
+        };
+
+        Container::new(text)
+            .with_padding(Padding::uniform(3.).with_left(8.).with_right(8.))
+            .with_background(background)
+            .with_corner_radius(CornerRadius::with_all(CONTROL_BAR_BUTTON_RADIUS))
+            .finish()
+    })
+    .on_click(move |ctx, _, _| {
+        ctx.dispatch_typed_action(on_click.clone());
+    })
+    .on_right_click(move |ctx, _, _| {
+        if let Some(action) = on_right_click.clone() {
+            ctx.dispatch_typed_action(action);
+        }
+    })
+    .with_cursor(Cursor::PointingHand)
+    .finish()
+}
+
+/// The workspace switcher strip: `ALL` pill, one pill per workspace (in canonical
+/// `ordered_workspace_ids` order), then a `+` pill that creates a new workspace.
+fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn Element> {
+    let appearance = Appearance::as_ref(app);
+    let theme = appearance.theme();
+    let active_id = workspace.active_workspace_id();
+
+    let mut row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(4.);
+
+    // ALL pill — active when no workspace is selected.
+    row = row.with_child(render_workspace_pill(
+        "ALL".to_string(),
+        active_id.is_none(),
+        None,
+        WorkspaceAction::SelectWorkspace(None),
+        None,
+        appearance,
+    ));
+
+    // One pill per workspace, in canonical order (matches block order).
+    for id in workspace.ordered_workspace_ids() {
+        let Some(group) = workspace.tab_groups.get(&id) else {
+            continue;
+        };
+        let label = group
+            .name
+            .clone()
+            .unwrap_or_else(|| "Untitled".to_string());
+        let accent = group
+            .color
+            .resolve(None)
+            .map(|c| ColorU::from(c.to_ansi_color(&theme.terminal_colors().normal)));
+        row = row.with_child(render_workspace_pill(
+            label,
+            active_id == Some(id),
+            accent,
+            WorkspaceAction::SelectWorkspace(Some(id)),
+            // Right-click a pill to rename it (reuses the tab-group rename editor).
+            Some(WorkspaceAction::RenameWorkspace(id)),
+            appearance,
+        ));
+    }
+
+    // "+" pill — creates a new workspace and selects it.
+    row = row.with_child(render_workspace_pill(
+        "+".to_string(),
+        false,
+        None,
+        WorkspaceAction::CreateWorkspace,
+        None,
+        appearance,
+    ));
+
+    Container::new(row.finish())
+        .with_padding(
+            Padding::uniform(CONTROL_BAR_VERTICAL_PADDING)
+                .with_left(GROUP_HORIZONTAL_PADDING)
+                .with_right(GROUP_HORIZONTAL_PADDING),
+        )
+        .finish()
+}
+
 fn render_vertical_tabs_panel(
     state: &VerticalTabsPanelState,
     workspace: &Workspace,
@@ -1668,9 +1787,14 @@ fn render_vertical_tabs_panel(
     .with_overlayed_scrollbar()
     .finish();
 
-    let panel_content = Flex::column()
+    let mut panel_content = Flex::column()
         .with_main_axis_size(MainAxisSize::Max)
-        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    // Workspace switcher strip sits above the search input, behind the flag.
+    if FeatureFlag::GroupedTabs.is_enabled() {
+        panel_content = panel_content.with_child(render_workspace_pills(workspace, app));
+    }
+    let panel_content = panel_content
         .with_child(render_control_bar(
             state,
             workspace,

@@ -57,8 +57,11 @@ use crate::BlocklistAIHistoryModel;
 pub const TAB_BAR_BORDER_HEIGHT: f32 = 1.0;
 pub(crate) const TAB_INDICATOR_HEIGHT: f32 = 14.0;
 
-/// Label for the tab right-click menu's "Move to group" submenu parent.
-pub const MOVE_TO_GROUP_LABEL: &str = "Move to group";
+/// Label for the tab right-click menu's "Move to workspace" submenu parent.
+/// (Tab Workspaces: a tab group IS a workspace; the submenu already lists every
+/// workspace as a target and presents them as a submenu, including when `ALL`
+/// is active — no separate menu is built.)
+pub const MOVE_TO_GROUP_LABEL: &str = "Move to workspace";
 
 /// Decides which tab-group context-menu entries apply to a tab, based on its
 /// group membership, whether it is the sole member of that group, and whether

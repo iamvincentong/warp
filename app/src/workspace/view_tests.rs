@@ -4272,6 +4272,32 @@ fn new_workspace_is_unpinned_and_expanded() {
 }
 
 #[test]
+fn create_workspace_action_inserts_group_and_sets_active() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let before = workspace.tab_groups.len();
+            workspace.handle_action(&WorkspaceAction::CreateWorkspace, ctx);
+            assert_eq!(
+                workspace.tab_groups.len(),
+                before + 1,
+                "CreateWorkspace must insert exactly one tab group"
+            );
+            let active = workspace
+                .active_workspace_id()
+                .expect("CreateWorkspace must set the new workspace active");
+            assert!(
+                workspace.tab_groups.contains_key(&active),
+                "active id must point at the newly created group"
+            );
+        });
+    });
+}
+
+#[test]
 fn active_workspace_survives_snapshot_round_trip() {
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
 
