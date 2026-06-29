@@ -11512,6 +11512,7 @@ impl Workspace {
             right_panel_width,
             agent_management_filters,
             tab_groups,
+            active_workspace_ordinal: None,
         }
     }
 

@@ -911,6 +911,7 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                     .agent_management_filters
                     .as_ref()
                     .and_then(|f| serde_json::to_string(f).ok()),
+                active_tab_group_id: None,
             };
             diesel::insert_into(schema::windows::dsl::windows)
                 .values(new_window)
@@ -963,6 +964,19 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                 for (group, row_id) in window.tab_groups.iter().zip(inserted_ids.iter()) {
                     tab_group_row_ids.insert(group.id, *row_id);
                 }
+            }
+
+            // After tab_groups are inserted and tab_group_row_ids is populated,
+            // UPDATE the window row to set active_tab_group_id.
+            let resolved_active: Option<i32> = window
+                .active_workspace_ordinal
+                .and_then(|ord| window.tab_groups.get(ord))
+                .and_then(|group| tab_group_row_ids.get(&group.id).copied());
+            if let Some(active_id) = resolved_active {
+                use schema::windows::dsl as w;
+                diesel::update(w::windows.filter(w::id.eq(window_id)))
+                    .set(w::active_tab_group_id.eq(active_id))
+                    .execute(conn)?;
             }
 
             let tabs: Vec<NewTab> = window
@@ -2450,9 +2464,13 @@ fn read_sqlite_data(
                 // map so tabs can be reattached to their group below.
                 let mut tab_group_id_by_row_id: HashMap<i32, TabGroupId> = HashMap::new();
                 let mut tab_groups_snapshots: Vec<TabGroupSnapshot> = Vec::new();
+                // Track row ids in insertion order so we can recover the ordinal
+                // of the active workspace group after the loop.
+                let mut tab_group_row_id_order: Vec<i32> = Vec::new();
                 for group in tab_groups_for_window {
                     let tab_group_id = TabGroupId::new();
                     tab_group_id_by_row_id.insert(group.id, tab_group_id);
+                    tab_group_row_id_order.push(group.id);
                     let color = group
                         .color
                         .as_deref()
@@ -2466,6 +2484,14 @@ fn read_sqlite_data(
                         pinned: group.pinned,
                     });
                 }
+
+                // Convert the stored row id back to an ordinal (index into tab_groups_snapshots).
+                let active_workspace_ordinal: Option<usize> = window
+                    .active_tab_group_id
+                    .and_then(|row_id| {
+                        tab_group_row_id_order.iter().position(|r| *r == row_id)
+                    });
+
                 let saved_tabs: Vec<_> = tabs_for_window
                     .into_iter()
                     .filter_map(|tab| {
@@ -2597,6 +2623,7 @@ fn read_sqlite_data(
                         .agent_management_filters
                         .and_then(|s| serde_json::from_str(&s).ok()),
                     tab_groups: tab_groups_snapshots,
+                    active_workspace_ordinal,
                 }
             },
         )

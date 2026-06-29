@@ -60,6 +60,9 @@ pub struct WindowSnapshot {
     /// Tab groups defined in this window. Group order is implicit from
     /// member tabs' positions, so no explicit ordering is persisted.
     pub tab_groups: Vec<TabGroupSnapshot>,
+    /// Index into `tab_groups` of the active workspace pill, or `None` for ALL.
+    /// Ordinal (not id) because tab_group row ids are not stable across loads.
+    pub active_workspace_ordinal: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
