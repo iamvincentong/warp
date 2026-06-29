@@ -452,6 +452,7 @@ diesel::table! {
         agent_management_filters -> Nullable<Text>,
         left_panel_open -> Nullable<Bool>,
         vertical_tabs_panel_open -> Nullable<Bool>,
+        active_tab_group_id -> Nullable<Integer>,
     }
 }
 
