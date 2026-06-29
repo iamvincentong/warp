@@ -28581,31 +28581,77 @@ impl Workspace {
     ) -> usize {
         let midpoint_drag_y = (drag_position.min_y() + drag_position.max_y()) / 2.;
 
-        let maybe_above_tab = if current_index > 0 {
-            self.neighbor_drag_rect(current_index - 1, true, ctx)
-        } else {
-            None
-        };
-        if let Some(tab_position) = maybe_above_tab {
+        // When a workspace pill is active, the drawer renders only that
+        // workspace's members, so the rendered neighbor of `current_index` is the
+        // previous/next *member's* GLOBAL index — not `current_index ± 1` (which
+        // would land on a non-member gap tab). Resolve neighbors against the
+        // members list in that case. The ALL view (`None`) keeps `± 1`.
+        let members: Option<Vec<usize>> = self.active_workspace_id.map(|id| {
+            self.tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.group_id == Some(id))
+                .map(|(i, _)| i)
+                .collect()
+        });
+
+        let above_index =
+            Self::neighbor_global_index(members.as_deref(), current_index, false, self.tabs.len());
+        let maybe_above_tab = above_index.and_then(|i| self.neighbor_drag_rect(i, true, ctx));
+        if let (Some(above_index), Some(tab_position)) = (above_index, maybe_above_tab) {
             let neighbor_midpoint_y = (tab_position.min_y() + tab_position.max_y()) / 2.;
             if midpoint_drag_y < neighbor_midpoint_y {
-                return current_index - 1;
+                return above_index;
             }
         }
 
-        let maybe_below_tab = if current_index < self.tabs.len() - 1 {
-            self.neighbor_drag_rect(current_index + 1, true, ctx)
-        } else {
-            None
-        };
-        if let Some(tab_position) = maybe_below_tab {
+        let below_index =
+            Self::neighbor_global_index(members.as_deref(), current_index, true, self.tabs.len());
+        let maybe_below_tab = below_index.and_then(|i| self.neighbor_drag_rect(i, true, ctx));
+        if let (Some(below_index), Some(tab_position)) = (below_index, maybe_below_tab) {
             let neighbor_midpoint_y = (tab_position.min_y() + tab_position.max_y()) / 2.;
             if midpoint_drag_y > neighbor_midpoint_y {
-                return current_index + 1;
+                return below_index;
             }
         }
 
         current_index
+    }
+
+    /// Pure index-remap helper for the filtered (per-workspace-pill) vertical
+    /// drawer. Given the active workspace's `members` (their GLOBAL indices in
+    /// `self.tabs`, ascending) and the dragged tab's `current_index`, returns the
+    /// GLOBAL index of the rendered neighbor below (`below = true`) or above
+    /// (`below = false`) — i.e. the next/previous member, skipping non-member gap
+    /// tabs. When `members` is `None` (the ALL view) this is the unfiltered
+    /// `current_index ± 1`, bounded by `tab_count`.
+    ///
+    /// Factored out of `calculate_updated_tab_index_vertical` because that
+    /// function's geometry (`neighbor_drag_rect`) is `None` in the unit harness,
+    /// so the remap is exercised directly here instead.
+    fn neighbor_global_index(
+        members: Option<&[usize]>,
+        current_index: usize,
+        below: bool,
+        tab_count: usize,
+    ) -> Option<usize> {
+        match members {
+            Some(members) => {
+                let pos = members.iter().position(|&i| i == current_index)?;
+                if below {
+                    members.get(pos + 1).copied()
+                } else {
+                    pos.checked_sub(1).map(|p| members[p])
+                }
+            }
+            None => {
+                if below {
+                    (current_index + 1 < tab_count).then_some(current_index + 1)
+                } else {
+                    current_index.checked_sub(1)
+                }
+            }
+        }
     }
 
     /// Resolves the tab group a `BeforeTab` insertion lands in, using the drag

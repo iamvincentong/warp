@@ -1894,11 +1894,18 @@ fn render_groups(
     };
     let uses_outer_group_container = uses_outer_group_container(display_granularity);
     let query = state.search_query.as_str();
+    // When a workspace pill is active, the drawer is filtered to that workspace's
+    // members. `None` (the ALL view) keeps every tab (today's behavior). The kept
+    // rows still carry their GLOBAL `tab_index`, so downstream consumers and the
+    // drop-index path see no index drift.
+    let active_ws = workspace.active_workspace_id();
+    let keep = |tab: &TabData| active_ws.map_or(true, |id| tab.group_id == Some(id));
     let visible_tabs: Vec<(usize, Option<Vec<PaneId>>)> = if query.is_empty() {
         workspace
             .tabs
             .iter()
             .enumerate()
+            .filter(|(_, tab)| keep(tab))
             .map(|(tab_index, _)| (tab_index, None))
             .collect()
     } else {
@@ -1907,6 +1914,7 @@ fn render_groups(
             .tabs
             .iter()
             .enumerate()
+            .filter(|(_, tab)| keep(tab))
             .filter_map(|(tab_index, tab)| {
                 let pane_group = tab.pane_group.as_ref(app);
                 let visible_pane_ids = pane_group.visible_pane_ids();

@@ -4527,3 +4527,56 @@ fn all_view_guard_off_when_grouped_tabs_disabled() {
         });
     });
 }
+
+/// In the filtered (per-workspace-pill) drawer, a reorder must resolve against
+/// the active workspace's GLOBAL member indices, not rendered-row `± 1`. With
+/// members at NON-CONTIGUOUS global indices `[2, 5, 6]`, dragging the first
+/// member (global 2) DOWN past its next rendered neighbor must land on that
+/// neighbor's GLOBAL index (5) — skipping the gap tabs (3, 4), which a naive
+/// `current_index + 1` would wrongly touch. We test the pure remap helper
+/// directly because `calculate_updated_tab_index_vertical`'s geometry
+/// (`neighbor_drag_rect`) returns `None` in the unit harness.
+#[test]
+fn filtered_reorder_resolves_global_index() {
+    let members = vec![2usize, 5, 6];
+    let tab_count = 7;
+
+    // Drag global member 2 DOWN: next rendered member is global 5 (not gap 3).
+    assert_eq!(
+        Workspace::neighbor_global_index(Some(&members), 2, true, tab_count),
+        Some(5),
+        "dragging member 2 down lands on next member's global index 5, skipping gap tab 3",
+    );
+    // Drag global member 5 UP: previous rendered member is global 2 (not gap 4).
+    assert_eq!(
+        Workspace::neighbor_global_index(Some(&members), 5, false, tab_count),
+        Some(2),
+        "dragging member 5 up lands on previous member's global index 2, skipping gap tab 4",
+    );
+    // Edges: first member has no member above, last has none below.
+    assert_eq!(
+        Workspace::neighbor_global_index(Some(&members), 2, false, tab_count),
+        None,
+    );
+    assert_eq!(
+        Workspace::neighbor_global_index(Some(&members), 6, true, tab_count),
+        None,
+    );
+
+    // ALL view (None) keeps unfiltered `± 1`, bounded by tab_count.
+    assert_eq!(
+        Workspace::neighbor_global_index(None, 2, true, tab_count),
+        Some(3),
+        "unfiltered down neighbor is current_index + 1",
+    );
+    assert_eq!(
+        Workspace::neighbor_global_index(None, 2, false, tab_count),
+        Some(1),
+        "unfiltered up neighbor is current_index - 1",
+    );
+    assert_eq!(
+        Workspace::neighbor_global_index(None, tab_count - 1, true, tab_count),
+        None,
+        "no neighbor below the last tab",
+    );
+}
