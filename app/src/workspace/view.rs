@@ -1002,6 +1002,8 @@ pub struct Workspace {
     traffic_light_mouse_states: TrafficLightMouseStates,
     /// Tab groups in this workspace, keyed by id.
     pub(crate) tab_groups: HashMap<TabGroupId, TabGroup>,
+    /// Active workspace pill in the vertical-tabs drawer; `None` = ALL.
+    active_workspace_id: Option<TabGroupId>,
     /// Per-group hover state for the horizontal tab bar.
     horizontal_tab_group_mouse_states: RefCell<HashMap<TabGroupId, HorizontalTabGroupMouseStates>>,
     tab_rename_editor: ViewHandle<EditorView>,
@@ -3328,6 +3330,7 @@ impl Workspace {
             tab_bar_hover_state: Default::default(),
             traffic_light_mouse_states: Default::default(),
             tab_groups: HashMap::new(),
+            active_workspace_id: None,
             horizontal_tab_group_mouse_states: RefCell::default(),
             tab_rename_editor: Self::tab_rename_editor(ctx),
             pane_rename_editor: Self::pane_rename_editor(ctx),
@@ -3861,6 +3864,13 @@ impl Workspace {
                 // Restore groups first so per-tab `group_id` assignments
                 // below can validate membership against a populated map.
                 if FeatureFlag::GroupedTabs.is_enabled() {
+                    // snapshot.tab_groups is in canonical order; capture ids in
+                    // that same order so active_workspace_ordinal indexes correctly.
+                    let restored_group_ids: Vec<TabGroupId> = window_snapshot
+                        .tab_groups
+                        .iter()
+                        .map(|s| s.id)
+                        .collect();
                     self.tab_groups = window_snapshot
                         .tab_groups
                         .iter()
@@ -3881,6 +3891,9 @@ impl Workspace {
                             )
                         })
                         .collect();
+                    self.active_workspace_id = window_snapshot
+                        .active_workspace_ordinal
+                        .and_then(|ord| restored_group_ids.get(ord).copied());
                 }
 
                 window_snapshot
@@ -7013,6 +7026,46 @@ impl Workspace {
             self.tab_groups.remove(&group_id);
             ctx.notify();
         }
+    }
+
+    // ── Workspace (vertical-tab drawer) active-workspace state ──────────────
+
+    /// Returns the id of the currently active workspace pill, or `None` (= ALL).
+    pub(crate) fn active_workspace_id(&self) -> Option<TabGroupId> {
+        self.active_workspace_id
+    }
+
+    /// Sets the active workspace pill and notifies the view.
+    pub(crate) fn set_active_workspace_id(
+        &mut self,
+        id: Option<TabGroupId>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.active_workspace_id = id;
+        ctx.notify();
+    }
+
+    /// Creates a normalized (pinned=false, collapsed=false) `TabGroup`, inserts it
+    /// into `self.tab_groups`, and returns its id.
+    fn new_workspace(&mut self, ctx: &mut ViewContext<Self>) -> TabGroupId {
+        let group = TabGroup::new(); // pinned=false, collapsed=false by construction
+        let id = group.id;
+        self.tab_groups.insert(id, group);
+        ctx.notify();
+        id
+    }
+
+    /// Workspace ids in canonical (block / pill / snapshot) order: by first-member
+    /// index in self.tabs. Empty groups sort to the end by insertion-stable order.
+    fn ordered_workspace_ids(&self) -> Vec<TabGroupId> {
+        let mut ids: Vec<TabGroupId> = self.tab_groups.keys().copied().collect();
+        ids.sort_by_key(|gid| {
+            self.tabs
+                .iter()
+                .position(|t| t.group_id == Some(*gid))
+                .unwrap_or(usize::MAX)
+        });
+        ids
     }
 
     /// Toggles the collapsed state of the given tab group.
@@ -11427,23 +11480,32 @@ impl Workspace {
 
         // Skip orphan groups whose members were all filtered out above.
         // This is a safety net and ensures empty groups are not saved/restored.
-        let tab_groups: Vec<TabGroupSnapshot> = if FeatureFlag::GroupedTabs.is_enabled() {
-            let referenced_group_ids: HashSet<TabGroupId> =
-                tabs.iter().filter_map(|tab| tab.group_id).collect();
-            self.tab_groups
-                .values()
-                .filter(|group| referenced_group_ids.contains(&group.id))
-                .map(|group| TabGroupSnapshot {
-                    id: group.id,
-                    name: group.name.clone(),
-                    color: group.color,
-                    collapsed: group.collapsed,
-                    pinned: FeatureFlag::PinnedTabs.is_enabled() && group.pinned,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // Build in canonical order (first-member index in tabs) so that the
+        // ordinal position and Vec position always agree.
+        let (tab_groups, active_workspace_ordinal) =
+            if FeatureFlag::GroupedTabs.is_enabled() {
+                let referenced_group_ids: HashSet<TabGroupId> =
+                    tabs.iter().filter_map(|tab| tab.group_id).collect();
+                let ordered = self.ordered_workspace_ids();
+                let snapshots: Vec<TabGroupSnapshot> = ordered
+                    .iter()
+                    .filter_map(|gid| self.tab_groups.get(gid))
+                    .filter(|group| referenced_group_ids.contains(&group.id))
+                    .map(|group| TabGroupSnapshot {
+                        id: group.id,
+                        name: group.name.clone(),
+                        color: group.color,
+                        collapsed: group.collapsed,
+                        pinned: FeatureFlag::PinnedTabs.is_enabled() && group.pinned,
+                    })
+                    .collect();
+                let ordinal = self.active_workspace_id.and_then(|active| {
+                    snapshots.iter().position(|s| s.id == active)
+                });
+                (snapshots, ordinal)
+            } else {
+                (Vec::new(), None)
+            };
 
         let resizable_data = ResizableData::handle(app);
         let modal_sizes = resizable_data.as_ref(app).get_all_handles(window_id);
@@ -11512,7 +11574,7 @@ impl Workspace {
             right_panel_width,
             agent_management_filters,
             tab_groups,
-            active_workspace_ordinal: None,
+            active_workspace_ordinal,
         }
     }
 

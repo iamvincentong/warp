@@ -4254,3 +4254,51 @@ fn test_pin_tab_on_grouped_tab_extracts_then_pins() {
         });
     });
 }
+
+#[test]
+fn new_workspace_is_unpinned_and_expanded() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let id = workspace.new_workspace(ctx);
+            let group = workspace.tab_groups.get(&id).unwrap();
+            assert!(!group.pinned, "workspace must not be pinned");
+            assert!(!group.collapsed, "workspace must not be collapsed");
+        });
+    });
+}
+
+#[test]
+fn active_workspace_survives_snapshot_round_trip() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+
+        // Create a workspace group, assign a tab to it, then set it as active.
+        let snap = workspace.update(&mut app, |workspace, ctx| {
+            let group_id = workspace.new_workspace(ctx);
+            // Assign the first existing tab to this group so it survives snapshot
+            // (groups without referenced tabs are pruned from the snapshot).
+            if let Some(tab) = workspace.tabs.first_mut() {
+                tab.group_id = Some(group_id);
+            }
+            workspace.set_active_workspace_id(Some(group_id), ctx);
+            workspace.snapshot(ctx.window_id(), false, ctx)
+        });
+
+        let restored = restored_workspace(&mut app, snap);
+        restored.read(&app, |workspace, _| {
+            let restored_id = workspace.active_workspace_id();
+            assert!(restored_id.is_some(), "active workspace id should be restored");
+            assert!(
+                workspace.tab_groups.contains_key(&restored_id.unwrap()),
+                "restored active id must point at a live tab group"
+            );
+        });
+    });
+}
