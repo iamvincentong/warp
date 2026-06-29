@@ -88,38 +88,62 @@ cross-block drag silently reassigns workspace membership.** Drop index is comput
 by `calculate_updated_tab_index_vertical` (`view.rs:28357`) /
 `refine_hovered_tab_index` (`28398`) / `insertion_group` (`28432`) using
 *rendered group geometry* over the **unfiltered** global `self.tabs`. This drives
-two NEW work items; the earlier "reuse unchanged, no new logic" claim was wrong.
+the two work items below; the earlier "reuse unchanged, no new logic" claim was
+wrong.
 
-- **Inside workspace X (drawer filtered to one pill) — new filtered-drop logic.**
-  Because the drawer renders only X's members, the drop helpers lack the geometry
-  of non-rendered groups, so a naive reuse no-ops at a block boundary. **Chosen
-  approach (the index remap):** keep the existing helpers unchanged; when a
-  workspace pill is active, build a `rendered_row → global self.tabs index` map
-  from the filtered render, resolve the hovered rendered row, then map it back to
-  a real global-Vec index before calling `move_tab_to_index`. We do *not* fork
-  the helpers to operate on a filtered Vec — we feed them real global indices via
-  the map. The map is the only new data structure.
-- **In `ALL` (strict, per decision) — modify the existing branch, don't add one.**
-  The guard is **not** a new parallel check; it **replaces the body** of the
-  existing `if expanded_target != source_group` branch at `view.rs:28142`.
-  Capture `source_group = self.tabs[current_index].group_id` *before* any mutation
-  (already read at ~28126). Reject condition, narrowed to avoid breaking the
-  legitimate pinned relocation the same branch services:
-  **reject (early-return, leave membership unchanged) only when
-  `expanded_target.is_some() && expanded_target != source_group`** — a genuine
-  cross-*group* hop. The `expanded_target.is_none()` path
-  (`leaving_pinned_group` / unpinned-region repositioning) is **exempt** and runs
-  as before. We do not rely on `can_move_tab` (it isn't on the drag path).
-  Cross-workspace moves happen only via the explicit assign action (see UI).
-- **Consistency** then holds: both views render the same Vec; the modified branch
-  + index remap ensure neither view produces an ordering the other can't.
-  Contiguity is preserved on the **drag** path by this guard and on the
-  **keyboard** path by the existing `can_move_tab` (`view.rs:13809`) — both remain.
+The two work items below are specified as **invariants + a test matrix**, not a
+hand-written predicate. `on_tab_drag` already services several legitimate
+behaviors (ungrouped tab joins a group by dragging over it; pinned-into-pinned
+relocation; the `28142` cross-group branch; the `~28195` fallthrough swap; empty
+group prune at `prune_empty_tab_group`/`view.rs:7498`). The guard must add exactly
+one new prohibition without disturbing those — so the contract is stated as the
+invariant the implementation and tests must enforce, with branch surgery left to
+implementation.
 
-Reused unchanged: `move_tab_to_index` (`view.rs:7508`) for the within-block move,
-and the drop-index helpers (fed remapped global indices). **New code required:**
-(a) the `rendered_row → global index` remap for the filtered drawer;
-(b) the narrowed cross-group early-return replacing the `28142` branch body.
+- **Inside workspace X (drawer filtered to one pill) — filtered-drop remap.**
+  The drawer renders only X's members, so the drag drop-index path
+  (`calculate_updated_tab_index_vertical` `~28196` → the `self.tabs.swap`
+  at `~28232`) resolves against rendered rows that don't line up with global
+  `self.tabs` indices. Fix: **reuse the existing `visible_tabs:
+  Vec<(global_index, …)>` pattern** (already built for search filtering at
+  `vertical_tabs.rs:1776`) to map the hovered rendered row back to its global
+  `self.tabs` index before the swap. Intercept the *drag* path
+  (`calculate_updated_tab_index_vertical`), **not** `move_tab_to_index` (`7508`),
+  which is the keyboard path. No new data structure — extend the existing
+  global-index map.
+
+- **In `ALL` (strict, per decision) — new drag prohibition (invariant, not a
+  literal predicate).** Reorders within a workspace member's own block are
+  allowed; a drag that would change the member's `group_id` is rejected
+  (early-return, membership unchanged). Concretely the implementation must, while
+  `ALL` is active (`active_workspace_id.is_none()`), **reject any drag outcome
+  whose result would change the dragged tab's `group_id`** — covering both the
+  `28142` cross-group branch *and* the `~28195` fallthrough swap past a
+  foreign-group / ungrouped neighbor. It must **preserve** every behavior that
+  does *not* change a workspace tab's membership, namely: an ungrouped source
+  (`source_group.is_none()`) dragging into a group; a pinned-into-pinned
+  relocation; and pure within-block reordering. Note the trap the previous draft
+  fell into: because workspaces are `pinned=false`, a member dragged into the
+  ungrouped gap hits `expanded_target.is_none()` and the *unchanged* body
+  unassigns it (and may prune the now-empty group) — so the prohibition is
+  defined by the **outcome** (group_id changed?), not by `expanded_target.is_some()`.
+  We do not rely on `can_move_tab` (not on the drag path). Cross-workspace moves
+  happen only via the explicit assign action (see UI). If membership *is* changed
+  by any future code path, the `active_tab_group_id`-reset-on-prune rule (see
+  Delete, UI) must also fire.
+
+- **Consistency** then holds: both views render the same Vec; the prohibition +
+  remap ensure neither view produces an ordering the other can't. Contiguity is
+  preserved on the **drag** path by this prohibition and on the **keyboard** path
+  by the existing `can_move_tab` (`view.rs:13809`) — both remain.
+
+**Guard test matrix** (the contract; see Testing): with `ALL` active, for a tab
+whose `source_group` is an unpinned workspace — dragging into another workspace's
+block, into the ungrouped gap, or swapping past a foreign neighbor all **reject**
+(membership unchanged). For an **ungrouped** source dragged onto a group →
+**allowed** (joins it, today's behavior). Pinned-into-pinned relocation →
+**allowed**. Pure within-block reorder → **allowed**. Last-member-into-gap →
+**rejected** (so no accidental group prune).
 
 ## Persistence
 
@@ -207,11 +231,16 @@ separate follow-up — not assumed here.
   delete-resets-active-to-`ALL` when the deleted workspace was active,
   promotion normalizes `pinned`/`collapsed` to false, active-workspace
   persistence round-trip (incl. the Uuid↔Integer mapping).
-- Cross-group drop guard: a unit test asserting a drag in `ALL` where
-  `expanded_target.is_some() && expanded_target != source_group` is **rejected**
-  (membership unchanged, contiguity preserved), AND a test that the
-  `expanded_target.is_none()` pinned-relocation path still succeeds (the guard
-  does not break `leaving_pinned_group` repositioning).
+- Drag prohibition matrix (with `ALL` active), one assertion per row of the
+  Reorder "Guard test matrix":
+  - unpinned-workspace member → another workspace's block: **rejected**.
+  - unpinned-workspace member → ungrouped gap: **rejected** (group_id retained;
+    group not pruned). *(This is the case the prior draft missed.)*
+  - unpinned-workspace member → swap past a foreign-group/ungrouped neighbor:
+    **rejected**.
+  - ungrouped source dragged onto a group: **allowed** (joins it).
+  - pinned-into-pinned relocation: **allowed**.
+  - pure within-block reorder: **allowed**.
 - Filtered-drop resolution: a unit test that a within-workspace reorder, with the
   drawer filtered to one pill, computes the correct global-Vec index (does not
   no-op at a block boundary).
