@@ -948,6 +948,11 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                         },
                         collapsed: group.collapsed,
                         pinned: group.pinned,
+                        is_workspace: group.is_workspace,
+                        // The `workspace_id` self-FK is resolved in a second
+                        // pass below, once every group's row id is known (a
+                        // group may reference another group inserted later).
+                        workspace_id: None,
                     })
                     .collect();
                 diesel::insert_into(schema::tab_groups::dsl::tab_groups)
@@ -963,6 +968,25 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                     .load(conn)?;
                 for (group, row_id) in window.tab_groups.iter().zip(inserted_ids.iter()) {
                     tab_group_row_ids.insert(group.id, *row_id);
+                }
+
+                // Second pass: now that every group's row id is known, resolve
+                // each group's `workspace_id` self-FK (which may point at a
+                // group inserted later in the same batch) and UPDATE the row.
+                for group in window.tab_groups.iter() {
+                    let Some(parent_workspace_id) = group.workspace_id else {
+                        continue;
+                    };
+                    let (Some(&row_id), Some(&parent_row_id)) = (
+                        tab_group_row_ids.get(&group.id),
+                        tab_group_row_ids.get(&parent_workspace_id),
+                    ) else {
+                        continue;
+                    };
+                    use schema::tab_groups::dsl as tg;
+                    diesel::update(tg::tab_groups.filter(tg::id.eq(row_id)))
+                        .set(tg::workspace_id.eq(parent_row_id))
+                        .execute(conn)?;
                 }
             }
 
@@ -996,6 +1020,9 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                         .group_id
                         .and_then(|group_id| tab_group_row_ids.get(&group_id).copied()),
                     pinned: tab.pinned,
+                    workspace_id: tab
+                        .workspace_id
+                        .and_then(|workspace_id| tab_group_row_ids.get(&workspace_id).copied()),
                 })
                 .collect();
 
@@ -2467,10 +2494,18 @@ fn read_sqlite_data(
                 // Track row ids in insertion order so we can recover the ordinal
                 // of the active workspace group after the loop.
                 let mut tab_group_row_id_order: Vec<i32> = Vec::new();
+                // Stash each row's raw `workspace_id` self-FK so PASS 2 can
+                // resolve it after the full row_id -> TabGroupId map is built.
+                let mut raw_workspace_fks: Vec<Option<i32>> = Vec::new();
+                // PASS 1: mint a fresh `TabGroupId` for every row, fully populate
+                // `tab_group_id_by_row_id`, and set `is_workspace`. We do NOT
+                // resolve `workspace_id` here: a group's self-FK may be a forward
+                // reference to a row not yet seen in this loop.
                 for group in tab_groups_for_window {
                     let tab_group_id = TabGroupId::new();
                     tab_group_id_by_row_id.insert(group.id, tab_group_id);
                     tab_group_row_id_order.push(group.id);
+                    raw_workspace_fks.push(group.workspace_id);
                     let color = group
                         .color
                         .as_deref()
@@ -2482,7 +2517,18 @@ fn read_sqlite_data(
                         color,
                         collapsed: group.collapsed,
                         pinned: group.pinned,
+                        is_workspace: group.is_workspace,
+                        workspace_id: None,
                     });
+                }
+
+                // PASS 2: the map is now complete, so resolve each group's
+                // `workspace_id` self-FK — including forward references.
+                for (snapshot, raw_fk) in
+                    tab_groups_snapshots.iter_mut().zip(raw_workspace_fks.iter())
+                {
+                    snapshot.workspace_id = raw_fk
+                        .and_then(|row_id| tab_group_id_by_row_id.get(&row_id).copied());
                 }
 
                 // Convert the stored row id back to an ordinal (index into tab_groups_snapshots).
@@ -2509,6 +2555,9 @@ fn read_sqlite_data(
                         let group_id = tab
                             .tab_group_id
                             .and_then(|row_id| tab_group_id_by_row_id.get(&row_id).copied());
+                        let workspace_id = tab
+                            .workspace_id
+                            .and_then(|row_id| tab_group_id_by_row_id.get(&row_id).copied());
                         Some(TabSnapshot {
                             root,
                             custom_title: tab.custom_title,
@@ -2530,6 +2579,7 @@ fn read_sqlite_data(
                             left_panel,
                             right_panel,
                             group_id,
+                            workspace_id,
                             pinned: tab.pinned,
                         })
                     })

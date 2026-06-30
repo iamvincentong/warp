@@ -362,6 +362,8 @@ diesel::table! {
         color -> Nullable<Text>,
         collapsed -> Bool,
         pinned -> Bool,
+        is_workspace -> Bool,
+        workspace_id -> Nullable<Integer>,
     }
 }
 
@@ -373,6 +375,7 @@ diesel::table! {
         color -> Nullable<Text>,
         tab_group_id -> Nullable<Integer>,
         pinned -> Bool,
+        workspace_id -> Nullable<Integer>,
     }
 }
 

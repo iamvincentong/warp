@@ -72,6 +72,10 @@ pub struct TabGroupSnapshot {
     pub color: SelectedTabColor,
     pub collapsed: bool,
     pub pinned: bool,
+    /// True when this group is a workspace pill (a container for child groups).
+    pub is_workspace: bool,
+    /// Workspace this group belongs to, if any (self-FK to another TabGroupId).
+    pub workspace_id: Option<TabGroupId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +88,8 @@ pub struct TabSnapshot {
     pub right_panel: Option<RightPanelSnapshot>,
     /// Tab group this tab belongs to, if any.
     pub group_id: Option<TabGroupId>,
+    /// Workspace this tab belongs to, if any.
+    pub workspace_id: Option<TabGroupId>,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
 }

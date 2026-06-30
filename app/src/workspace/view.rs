@@ -3887,12 +3887,30 @@ impl Workspace {
                                     // Pinned Tabs feature is enabled.
                                     pinned: FeatureFlag::PinnedTabs.is_enabled()
                                         && group_snapshot.pinned,
-                                    is_workspace: false,
+                                    is_workspace: group_snapshot.is_workspace,
+                                    // Resolved in a second pass below, once the
+                                    // full map exists, so we can validate the
+                                    // referenced group is present.
                                     workspace_id: None,
                                 },
                             )
                         })
                         .collect();
+                    // Now that every group is in the map, assign each group's
+                    // `workspace_id` self-FK, gated like `group_id`: keep it only
+                    // when the referenced workspace group actually restored.
+                    let workspace_fks: Vec<(TabGroupId, Option<TabGroupId>)> = window_snapshot
+                        .tab_groups
+                        .iter()
+                        .map(|s| (s.id, s.workspace_id))
+                        .collect();
+                    for (group_id, workspace_id) in workspace_fks {
+                        let resolved = workspace_id
+                            .filter(|ws| self.tab_groups.contains_key(ws));
+                        if let Some(group) = self.tab_groups.get_mut(&group_id) {
+                            group.workspace_id = resolved;
+                        }
+                    }
                     self.active_workspace_id = window_snapshot
                         .active_workspace_ordinal
                         .and_then(|ord| restored_group_ids.get(ord).copied());
@@ -3922,6 +3940,15 @@ impl Workspace {
                         self.tabs[tab_index].group_id = saved_tab
                             .group_id
                             .filter(|group_id| self.tab_groups.contains_key(group_id));
+                        // Same gating for the workspace membership self-FK.
+                        self.tabs[tab_index].workspace_id =
+                            if FeatureFlag::GroupedTabs.is_enabled() {
+                                saved_tab
+                                    .workspace_id
+                                    .filter(|ws| self.tab_groups.contains_key(ws))
+                            } else {
+                                None
+                            };
 
                         let pane_group = self.tabs[tab_index].pane_group.clone();
 
@@ -11666,6 +11693,11 @@ impl Workspace {
                     } else {
                         None
                     },
+                    workspace_id: if FeatureFlag::GroupedTabs.is_enabled() {
+                        self.tabs.get(tab_index).and_then(|tab| tab.workspace_id)
+                    } else {
+                        None
+                    },
                     // Only persist pinned state when the Pinned Tabs feature is
                     // enabled.
                     pinned: FeatureFlag::PinnedTabs.is_enabled()
@@ -11693,23 +11725,63 @@ impl Workspace {
         // ordinal position and Vec position always agree.
         let (tab_groups, active_workspace_ordinal) =
             if FeatureFlag::GroupedTabs.is_enabled() {
-                let referenced_group_ids: HashSet<TabGroupId> =
+                // A group is persisted if it is referenced by a surviving tab's
+                // `group_id`, is itself a workspace pill, or is referenced via a
+                // `workspace_id` self-FK (from a child group or a tab). The v1
+                // filter only kept `group_id`-referenced groups, which would drop
+                // workspace pills referenced only via `workspace_id`.
+                let mut persisted_group_ids: HashSet<TabGroupId> =
                     tabs.iter().filter_map(|tab| tab.group_id).collect();
-                let ordered = self.ordered_workspace_ids();
-                let snapshots: Vec<TabGroupSnapshot> = ordered
+                persisted_group_ids
+                    .extend(tabs.iter().filter_map(|tab| tab.workspace_id));
+                for (id, group) in self.tab_groups.iter() {
+                    if group.is_workspace {
+                        persisted_group_ids.insert(*id);
+                    }
+                    if let Some(ws) = group.workspace_id {
+                        persisted_group_ids.insert(ws);
+                    }
+                }
+
+                // Order: workspace pills first (in canonical workspace-axis
+                // order), then any remaining persisted groups in member order.
+                let ordered_workspaces = self.ordered_workspace_ids();
+                let mut ordered_ids: Vec<TabGroupId> = ordered_workspaces
                     .iter()
-                    .filter_map(|gid| self.tab_groups.get(gid))
-                    .filter(|group| referenced_group_ids.contains(&group.id))
-                    .map(|group| TabGroupSnapshot {
-                        id: group.id,
+                    .copied()
+                    .filter(|id| persisted_group_ids.contains(id))
+                    .collect();
+                let mut remaining: Vec<TabGroupId> = persisted_group_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| !ordered_ids.contains(id))
+                    .collect();
+                remaining.sort_by_key(|gid| {
+                    self.tabs
+                        .iter()
+                        .position(|t| t.group_id == Some(*gid))
+                        .unwrap_or(usize::MAX)
+                });
+                ordered_ids.append(&mut remaining);
+
+                let snapshots: Vec<TabGroupSnapshot> = ordered_ids
+                    .iter()
+                    .filter_map(|gid| self.tab_groups.get(gid).map(|g| (gid, g)))
+                    .map(|(gid, group)| TabGroupSnapshot {
+                        id: *gid,
                         name: group.name.clone(),
                         color: group.color,
                         collapsed: group.collapsed,
                         pinned: FeatureFlag::PinnedTabs.is_enabled() && group.pinned,
+                        is_workspace: group.is_workspace,
+                        workspace_id: group.workspace_id,
                     })
                     .collect();
+
+                // The active-workspace ordinal is an index into the workspace
+                // list, not the full snapshot vec.
                 let ordinal = self.active_workspace_id.and_then(|active| {
-                    snapshots.iter().position(|s| s.id == active)
+                    ordered_workspaces.iter().position(|id| *id == active)
                 });
                 (snapshots, ordinal)
             } else {

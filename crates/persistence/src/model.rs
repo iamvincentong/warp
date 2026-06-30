@@ -353,6 +353,7 @@ pub struct Tab {
     pub color: Option<String>,
     pub tab_group_id: Option<i32>,
     pub pinned: bool,
+    pub workspace_id: Option<i32>,
 }
 
 #[derive(Insertable)]
@@ -363,6 +364,7 @@ pub struct NewTab {
     pub color: Option<String>,
     pub tab_group_id: Option<i32>,
     pub pinned: bool,
+    pub workspace_id: Option<i32>,
 }
 
 /// Persisted form of a tab group. `name` is optional — untitled groups omit
@@ -377,6 +379,8 @@ pub struct TabGroup {
     pub color: Option<String>,
     pub collapsed: bool,
     pub pinned: bool,
+    pub is_workspace: bool,
+    pub workspace_id: Option<i32>,
 }
 
 #[derive(Insertable)]
@@ -387,6 +391,8 @@ pub struct NewTabGroup {
     pub color: Option<String>,
     pub collapsed: bool,
     pub pinned: bool,
+    pub is_workspace: bool,
+    pub workspace_id: Option<i32>,
 }
 
 /// The panes data model includes pane_nodes, pane_leaves and pane_branches.

@@ -284,6 +284,7 @@ fn test_terminal_window_snapshot(vertical_tabs_panel_open: bool) -> WindowSnapsh
             right_panel: None,
             group_id: None,
             pinned: false,
+            workspace_id: None,
         }],
         active_tab_index: 0,
         bounds: None,
@@ -371,6 +372,7 @@ fn test_sqlite_round_trips_custom_vertical_tabs_title() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                workspace_id: None,
             }],
             active_tab_index: 0,
             bounds: None,
@@ -449,6 +451,7 @@ fn test_sqlite_round_trips_code_pane_with_multiple_tabs() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                workspace_id: None,
             }],
             active_tab_index: 0,
             bounds: None,
@@ -535,6 +538,7 @@ fn test_sqlite_round_trips_tab_groups() {
         right_panel: None,
         group_id: Some(group_id),
         pinned: false,
+        workspace_id: None,
     };
     let tab_outside_group = TabSnapshot {
         custom_title: None,
@@ -563,6 +567,7 @@ fn test_sqlite_round_trips_tab_groups() {
         right_panel: None,
         group_id: None,
         pinned: false,
+        workspace_id: None,
     };
 
     let app_state = AppState {
@@ -587,6 +592,8 @@ fn test_sqlite_round_trips_tab_groups() {
                 color: SelectedTabColor::Color(AnsiColorIdentifier::Blue),
                 collapsed: true,
                 pinned: false,
+                is_workspace: false,
+                workspace_id: None,
             }],
             active_workspace_ordinal: None,
         }],
@@ -658,6 +665,7 @@ fn test_sqlite_round_trips_pinned_state() {
         right_panel: None,
         group_id: None,
         pinned: true,
+        workspace_id: None,
     };
     let unpinned_tab = TabSnapshot {
         custom_title: None,
@@ -686,6 +694,7 @@ fn test_sqlite_round_trips_pinned_state() {
         right_panel: None,
         group_id: Some(unpinned_group_id),
         pinned: false,
+        workspace_id: None,
     };
     let tab_in_pinned_group = TabSnapshot {
         custom_title: None,
@@ -714,6 +723,7 @@ fn test_sqlite_round_trips_pinned_state() {
         right_panel: None,
         group_id: Some(pinned_group_id),
         pinned: false,
+        workspace_id: None,
     };
 
     let app_state = AppState {
@@ -739,6 +749,8 @@ fn test_sqlite_round_trips_pinned_state() {
                     color: SelectedTabColor::default(),
                     collapsed: false,
                     pinned: true,
+                    is_workspace: false,
+                    workspace_id: None,
                 },
                 TabGroupSnapshot {
                     id: unpinned_group_id,
@@ -746,6 +758,8 @@ fn test_sqlite_round_trips_pinned_state() {
                     color: SelectedTabColor::default(),
                     collapsed: false,
                     pinned: false,
+                    is_workspace: false,
+                    workspace_id: None,
                 },
             ],
             active_workspace_ordinal: None,
@@ -978,6 +992,7 @@ fn window_snapshot_with_two_groups(active_ordinal: Option<usize>) -> (WindowSnap
             right_panel: None,
             group_id: Some(group_a),
             pinned: false,
+            workspace_id: None,
         }],
         active_tab_index: 0,
         bounds: None,
@@ -999,6 +1014,8 @@ fn window_snapshot_with_two_groups(active_ordinal: Option<usize>) -> (WindowSnap
                 color: SelectedTabColor::default(),
                 collapsed: false,
                 pinned: false,
+                is_workspace: false,
+                workspace_id: None,
             },
             TabGroupSnapshot {
                 id: group_b,
@@ -1006,6 +1023,8 @@ fn window_snapshot_with_two_groups(active_ordinal: Option<usize>) -> (WindowSnap
                 color: SelectedTabColor::default(),
                 collapsed: false,
                 pinned: false,
+                is_workspace: false,
+                workspace_id: None,
             },
         ],
         active_workspace_ordinal: active_ordinal,
@@ -1065,4 +1084,125 @@ fn active_workspace_ordinal_round_trips() {
         None,
         "None (ALL view) must survive a save/restore cycle"
     );
+}
+
+/// Verifies that `is_workspace` and the `workspace_id` self-FK round-trip through
+/// save/restore, including the load-bearing FORWARD-reference case: the snapshot's
+/// `tab_groups` Vec is ordered `[G, W]` so that group G (whose `workspace_id` points
+/// at W) references a group that appears LATER in the Vec. A single-pass load that
+/// resolves `workspace_id` while incrementally building the row_id->TabGroupId map
+/// would fail to resolve G's forward reference; the two-pass load must succeed.
+#[test]
+fn workspace_nesting_round_trips_with_self_fk() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let database_path = tempdir.path().join("warp.sqlite");
+    let mut conn = setup_database(&database_path).expect("database should initialize");
+
+    let w_id = TabGroupId::new();
+    let g_id = TabGroupId::new();
+
+    // One tab T belonging to group G and workspace W.
+    let tab = TabSnapshot {
+        custom_title: None,
+        root: PaneNodeSnapshot::Leaf(LeafSnapshot {
+            is_focused: true,
+            custom_vertical_tabs_title: None,
+            contents: LeafContents::Terminal(TerminalPaneSnapshot {
+                uuid: vec![42],
+                cwd: Some("/tmp/dc".to_string()),
+                shell_launch_data: Some(ShellLaunchData::Executable {
+                    executable_path: PathBuf::from("/bin/zsh"),
+                    shell_type: crate::terminal::shell::ShellType::Zsh,
+                }),
+                is_active: true,
+                is_read_only: false,
+                input_config: None,
+                llm_model_override: None,
+                active_profile_id: None,
+                conversation_ids_to_restore: vec![],
+                active_conversation_id: None,
+            }),
+        }),
+        default_directory_color: None,
+        selected_color: SelectedTabColor::default(),
+        left_panel: None,
+        right_panel: None,
+        group_id: Some(g_id),
+        workspace_id: Some(w_id),
+        pinned: false,
+    };
+
+    let snapshot = WindowSnapshot {
+        tabs: vec![tab],
+        active_tab_index: 0,
+        bounds: None,
+        fullscreen_state: Default::default(),
+        quake_mode: false,
+        universal_search_width: None,
+        warp_ai_width: None,
+        voltron_width: None,
+        warp_drive_index_width: None,
+        left_panel_open: false,
+        vertical_tabs_panel_open: false,
+        left_panel_width: None,
+        right_panel_width: None,
+        agent_management_filters: None,
+        // Forward reference: G (workspace_id -> W) comes BEFORE W.
+        tab_groups: vec![
+            TabGroupSnapshot {
+                id: g_id,
+                name: None,
+                color: SelectedTabColor::default(),
+                collapsed: false,
+                pinned: false,
+                is_workspace: false,
+                workspace_id: Some(w_id),
+            },
+            TabGroupSnapshot {
+                id: w_id,
+                name: Some("W".to_string()),
+                color: SelectedTabColor::default(),
+                collapsed: false,
+                pinned: false,
+                is_workspace: true,
+                workspace_id: None,
+            },
+        ],
+        active_workspace_ordinal: None,
+    };
+
+    let app_state = AppState {
+        windows: vec![snapshot],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+    save_app_state(&mut conn, &app_state).expect("app state should save");
+
+    let restored = read_sqlite_data(&mut conn, None)
+        .expect("app state should load")
+        .app_state;
+    let window = &restored.windows[0];
+
+    // Loaded group ids are minted fresh; identify them by is_workspace.
+    let w = window
+        .tab_groups
+        .iter()
+        .find(|g| g.is_workspace)
+        .expect("workspace W should restore");
+    let g = window
+        .tab_groups
+        .iter()
+        .find(|g| !g.is_workspace)
+        .expect("group G should restore");
+    assert_eq!(
+        g.workspace_id,
+        Some(w.id),
+        "forward self-FK G.workspace_id must resolve to W"
+    );
+    assert_eq!(w.workspace_id, None, "workspace W has no parent workspace");
+
+    let t = &window.tabs[0];
+    assert_eq!(t.workspace_id, Some(w.id), "tab workspace_id resolved");
+    assert_eq!(t.group_id, Some(g.id), "tab group_id resolved");
 }
