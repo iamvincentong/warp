@@ -5169,6 +5169,21 @@ impl Workspace {
         self.tabs.get(index).and_then(|tab| tab.color())
     }
 
+    /// Returns the effective render color for a tab. Precedence (highest first):
+    /// 1. The tab's own explicit `selected_color` (Color or Cleared) — always wins.
+    /// 2. The group's color, inherited when `selected_color` is Unset.
+    /// 3. The tab's `default_directory_color`, used as a fallback when neither
+    ///    an explicit tab color nor a group color is set.
+    /// Ungrouped tabs use their own color via `tab.color()`.
+    fn effective_tab_color(&self, tab: &TabData) -> Option<AnsiColorIdentifier> {
+        if let Some(group) = tab.group_id.and_then(|gid| self.tab_groups.get(&gid)) {
+            let group_color = group.color.resolve(None);
+            // Tab's explicit choice wins; else inherit the group's color; else dir default.
+            return tab.selected_color.resolve(group_color.or(tab.default_directory_color));
+        }
+        tab.color()
+    }
+
     /// Finds the pane containing a terminal viewing the given ambient agent conversation,
     /// returning None if the ambient conversation is not open in any tab.
     fn find_pane_with_ambient_agent_conversation(

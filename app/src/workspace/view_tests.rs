@@ -4898,3 +4898,50 @@ fn move_group_to_workspace_relocates_members() {
         });
     });
 }
+
+#[test]
+fn grouped_tab_inherits_group_color_by_default() {
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let gid = {
+                let mut g = TabGroup::new();
+                g.color = SelectedTabColor::Color(AnsiColorIdentifier::Magenta);
+                let id = g.id;
+                workspace.tab_groups.insert(id, g);
+                id
+            };
+            workspace.tabs[0].group_id = Some(gid);
+            workspace.tabs[0].selected_color = SelectedTabColor::Unset;
+            let expected = workspace.tab_groups[&gid].color.resolve(None);
+            assert_eq!(workspace.effective_tab_color(&workspace.tabs[0].clone()), expected);
+            let _ = ctx;
+        });
+    });
+}
+
+#[test]
+fn grouped_tab_explicit_color_overrides_group() {
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let gid = {
+                let mut g = TabGroup::new();
+                g.color = SelectedTabColor::Color(AnsiColorIdentifier::Magenta);
+                let id = g.id;
+                workspace.tab_groups.insert(id, g);
+                id
+            };
+            workspace.tabs[0].group_id = Some(gid);
+            workspace.tabs[0].selected_color = SelectedTabColor::Color(AnsiColorIdentifier::Green);
+            let tab = workspace.tabs[0].clone();
+            let expected = tab.selected_color.resolve(tab.default_directory_color);
+            assert_eq!(workspace.effective_tab_color(&tab), expected);
+            let _ = ctx;
+        });
+    });
+}
