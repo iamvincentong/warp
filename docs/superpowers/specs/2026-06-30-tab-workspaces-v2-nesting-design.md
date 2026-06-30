@@ -93,9 +93,18 @@ migrated to `workspace_id`.** The enumerated sites (verified in code):
    returns `active_workspace_id` AS the new tab's `group_id`. → must return a
    `(insert_idx, workspace_id, group_id)` triple: in pill view
    `workspace_id = Some(active)`, `group_id = None`; in ALL fall back to the
-   focused tab's `group_id` for grouping and `workspace_id = None`. Thread
-   `workspace_id` through the three `add_tab*` call sites that consume it
-   (`8551`, `8742`, `8808` / `add_tab_from_existing_pane`).
+   focused tab's `group_id` for grouping and `workspace_id = None`.
+   **All SEVEN consumers destructure the return** and must be updated to the
+   triple (a missed one is a compile error): `8551`, `8742`, `8808`, `12681`
+   (the self-recursive default-path call), `12888`, `12940`, `16515`
+   (`add_tab_from_existing_pane` / split-pane paths). Each threads the new
+   `workspace_id` onto the created `TabData`.
+   **Pill-view insert position:** the current `AfterAllTabs` path computes
+   `insert_idx` via `index_after_group(active_group_id)` (scans a group's member
+   block). In v2 pill view the new tab has `group_id = None`, so there is no group
+   block — instead scan for the **last tab with `workspace_id == Some(active)`**
+   and insert after it (the workspace-member analogue). For the loose workspace
+   axis the new tab lands at the end of the workspace's filtered run.
 4. **`ordered_workspace_ids()`** (`view.rs:7116`): enumerates *all* `tab_groups`
    as pills and sorts by `group_id`-first-member position. → filter to
    `is_workspace == true`; order by a workspace-stable key (e.g. creation order
@@ -193,10 +202,16 @@ no-ops — see Migration §1):
   Reject when the target group exists and its `workspace_id != tab_workspace_id`.
   Remove the `active_workspace_id.is_some()` short-circuit (the check applies in
   both ALL and pill views now) and replace the pinned/collapsed heuristic with the
-  new `is_workspace` flag where "is this a workspace" is needed. The plan must
-  thread the target group id from the drop site (`on_tab_drag`,
-  `assign_tab_to_group` call at `~28169`) into this guard — the v1 call sites pass
-  only `source_group`, so they change.
+  new `is_workspace` flag where "is this a workspace" is needed.
+  **There are TWO call sites, both passing the old 2-arg signature — both change:**
+  - **Grouping path** (`view.rs:~28350`): the resolved target group is in scope as
+    `expanded_target: Option<TabGroupId>`, and the dragged tab's workspace is
+    `self.tabs[current_index].workspace_id` — pass both.
+  - **Swap/reorder path** (`view.rs:~28447`): target is the neighbor tab's group;
+    pass `self.tabs[current_index].workspace_id` and the neighbor's `group_id` as
+    `target_group_id`.
+  Both sites have the needed values in scope (verified), so the re-sign is
+  satisfiable without new plumbing beyond the argument change.
 
 **Delete workspace (non-destructive):** v1's `delete_workspace` (`view.rs:7091`)
 filters members by `t.group_id == Some(id)` and clears `group_id` — that is the
@@ -257,26 +272,32 @@ the matching in-memory fields (`is_workspace`, `workspace_id`).
 
 ## Child-tab color override
 
-**The change is at the render call site, NOT inside `resolve()`.** `resolve`
-(`tab.rs:102`) takes a single `default` arg, and `color()` (`tab.rs:191`) calls
-`self.selected_color.resolve(self.default_directory_color)` — neither has access
-to the tab's group or the group's color, so inheritance cannot live inside
-`tab.rs`. Keep `resolve()`/`color()` unchanged. At the **render site**
-(`vertical_tabs.rs`, which already knows the row's group), compute the effective
-default and pass it in:
-```rust
-// group_color = the row's group's resolved color, if the tab is grouped
-let effective_default = group_color.or(tab.default_directory_color);
-let shown = tab.selected_color.resolve(effective_default);
-```
-So precedence becomes: explicit `selected_color` (`Color`/`Cleared`) wins → else
-group color → else `default_directory_color`. This reuses `resolve`'s existing
-`Unset → default` fallback by making `default` = group-color-or-dir-color.
+**The change is in `effective_tab_color` (`view.rs:5174`) — the existing
+group-aware resolver — and it INVERTS the current precedence.** This is exactly
+the bug the user reported (a grouped child tab is forced to the group color, no
+override). Today it does `group.color.resolve(None)` for a grouped tab, which
+makes the **group color win and ignores the tab's own color** (the doc comment at
+`5170-5173` says so). `tab.rs` `resolve()`/`color()` (`tab.rs:102`/`191`) lack
+group access and stay unchanged — the inheritance must live in this one
+group-aware function (called from `TabComponent::new`, `~19881`/`~20259`). Do
+**not** also edit `vertical_tabs.rs` color — one resolver, to avoid divergence.
 
-The existing per-tab color menu item already lets a user set `selected_color`, so
-override is reachable today — this change only alters the *default* (inherit
-group color) while preserving override. Pass the group color into the row's
-color resolution at render (`vertical_tabs.rs` already knows the row's group).
+New behavior (group color is the *default*, tab can override):
+```rust
+fn effective_tab_color(&self, tab: &TabData) -> Option<AnsiColorIdentifier> {
+    if let Some(group) = tab.group_id.and_then(|gid| self.tab_groups.get(&gid)) {
+        let group_color = group.color.resolve(None);
+        // explicit tab color wins; else inherit group color; else dir default
+        return tab.selected_color.resolve(group_color.or(tab.default_directory_color));
+    }
+    tab.color()
+}
+```
+Precedence: explicit `tab.selected_color` (`Color`/`Cleared`) → else group color
+→ else `default_directory_color`. Update the `5170-5173` doc comment to match.
+The existing per-tab color menu item already sets `selected_color`, so override is
+reachable; this only changes the default from "forced group color" to "inherited,
+overridable."
 
 ## Feature flag
 
@@ -293,7 +314,9 @@ flag. With the flag off, the drawer is today's stock behavior.
   cross-membership invariant.
 - `app/src/workspace/view/vertical_tabs.rs` — pill filter (`is_workspace`),
   workspace filter (`workspace_id`), accordion render in pill vs ALL view,
-  group kebab "Move group to workspace" item, per-tab color inheritance.
+  group kebab "Move group to workspace" item.
+- `app/src/workspace/view.rs` `effective_tab_color` (`5174`) — child-tab color
+  inheritance with override (the single group-aware color resolver).
 - `app/src/app_state.rs` — snapshot fields.
 - `crates/persistence/src/schema.rs`, `migrations/`, `model.rs`,
   `app/src/persistence/sqlite.rs` — three new columns + remap.
@@ -314,8 +337,10 @@ Unit (`-p warp`, harness has no rendered frame → test logic via helpers, not
   nothing closed.
 - pill filter shows only `is_workspace` groups; workspace view filters by
   `workspace_id`; ALL shows all + all groups.
-- color: grouped tab with `Unset` resolves to group color; explicit
-  `selected_color` overrides; ungrouped falls to `default_directory_color`.
+- color (`effective_tab_color`, view.rs:5174): grouped tab with `Unset`
+  `selected_color` resolves to the GROUP color; a grouped tab with an explicit
+  `selected_color` shows THAT (override wins — the inverted precedence, the
+  reported-bug fix); ungrouped tab falls to `default_directory_color`.
 - persistence round-trip: `is_workspace` + both `workspace_id` columns survive
   save/load via the remap.
 - **self-FK two-pass load:** a group whose `workspace_id` references a
