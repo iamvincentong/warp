@@ -294,7 +294,7 @@ impl TabData {
             self.color_option_menu_items(index, terminal_colors),
         ] {
             // Skip empty sections so we don't emit a trailing separator (e.g.
-            // when a grouped tab hides the color picker).
+            // when the color picker is unavailable for this tab).
             if section_items.is_empty() {
                 continue;
             }
@@ -693,6 +693,10 @@ impl TabData {
         index: usize,
         terminal_colors: AnsiColors,
     ) -> Vec<MenuItem<WorkspaceAction>> {
+        // A grouped tab inherits its group's color by default but may override
+        // it (see `effective_tab_color`), so the per-tab color picker is shown
+        // for grouped tabs too — selecting a color sets the tab's own override,
+        // clearing it falls back to the group color.
         if FeatureFlag::DirectoryTabColors.is_enabled() {
             color_picker_menu_items(
                 self.color(),

@@ -1655,6 +1655,7 @@ fn render_new_tab_button(
 /// `ActionButtonTheme` is introduced. The active pill is tinted with the
 /// workspace's resolved `SelectedTabColor` (via the standard terminal-color
 /// accessor) so it matches the group's color elsewhere in the UI.
+#[allow(clippy::too_many_arguments)]
 fn render_workspace_pill(
     label: String,
     active: bool,
@@ -1663,11 +1664,26 @@ fn render_workspace_pill(
     // When set, right-clicking the pill opens its context menu (Rename / Set
     // color / Delete) for this workspace group, anchored at the pointer.
     context_menu_group_id: Option<TabGroupId>,
+    // When this pill's workspace is being renamed, the inline editor handle.
+    // The pill renders the editor in place of the static label so the
+    // create-and-rename and right-click Rename flows are usable.
+    rename_editor: Option<ViewHandle<EditorView>>,
     appearance: &Appearance,
+    app: &AppContext,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let main_text = theme.main_text_color(theme.background());
     let sub_text = theme.sub_text_color(theme.background());
+
+    // While renaming, the pill is the inline editor — no hover/click chrome,
+    // matching the accordion group-header rename behavior.
+    if let Some(editor) = rename_editor {
+        return Container::new(render_inline_tab_rename_editor(&editor, appearance, app))
+            .with_padding(Padding::uniform(3.).with_left(8.).with_right(8.))
+            .with_background(internal_colors::fg_overlay_3(theme))
+            .with_corner_radius(CornerRadius::with_all(CONTROL_BAR_BUTTON_RADIUS))
+            .finish();
+    }
 
     let mouse_state = MouseStateHandle::default();
     Hoverable::new(mouse_state, move |hover_state| {
@@ -1726,7 +1742,9 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
         None,
         WorkspaceAction::SelectWorkspace(None),
         None,
+        None,
         appearance,
+        app,
     ));
 
     // One pill per workspace, in canonical order (matches block order).
@@ -1742,6 +1760,12 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
             .color
             .resolve(None)
             .map(|c| ColorU::from(c.to_ansi_color(&theme.terminal_colors().normal)));
+        // When this workspace is being renamed, show the inline editor in the
+        // pill (reuses the shared tab-group rename editor + state).
+        let rename_editor = workspace
+            .current_workspace_state
+            .is_tab_group_being_renamed(id)
+            .then(|| workspace.tab_group_rename_editor.clone());
         row = row.with_child(render_workspace_pill(
             label,
             active_id == Some(id),
@@ -1750,7 +1774,9 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
             // Right-click a pill opens its context menu (Rename / Set color /
             // Delete), reusing the tab-group right-click menu pipeline.
             Some(id),
+            rename_editor,
             appearance,
+            app,
         ));
     }
 
@@ -1761,7 +1787,9 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
         None,
         WorkspaceAction::CreateWorkspace,
         None,
+        None,
         appearance,
+        app,
     ));
 
     Container::new(row.finish())
