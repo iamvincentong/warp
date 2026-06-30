@@ -4500,7 +4500,7 @@ fn all_view_rejects_member_into_other_workspace() {
 }
 
 #[test]
-fn all_view_rejects_member_into_ungrouped_gap() {
+fn all_view_allows_member_into_ungrouped_gap() {
     // v2: ungroup (target None) is ALWAYS allowed — a tab dragged into the loose
     // gap keeps its workspace and just loses its group. (Re-pointed: v1 rejected
     // this; v2 explicitly permits it.)
