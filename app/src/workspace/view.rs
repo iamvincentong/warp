@@ -7052,23 +7052,20 @@ impl Workspace {
 
     /// Creates a normalized (pinned=false, collapsed=false) `TabGroup`, inserts it
     /// into `self.tab_groups`, and returns its id.
-    /// In the ALL view, reject any drag that would change a *workspace member's*
-    /// group membership. Only applies when the source tab belongs to an unpinned,
-    /// non-collapsed group (i.e. a real workspace) — pinned/collapsed groups keep
-    /// their existing drag behavior. Ungrouped sources may still join a group;
-    /// within-group reorders are unaffected.
+    /// Reject a drag whose drop would set the tab's group_id to a group in a
+    /// DIFFERENT workspace than the tab. None target (ungroup) is always allowed.
     fn ws_drag_rejected(
         &self,
-        source_group: Option<TabGroupId>,
-        would_change_membership: bool,
+        tab_workspace_id: Option<TabGroupId>,
+        target_group_id: Option<TabGroupId>,
     ) -> bool {
-        if !FeatureFlag::GroupedTabs.is_enabled() || self.active_workspace_id.is_some() {
+        if !FeatureFlag::GroupedTabs.is_enabled() {
             return false;
         }
-        let source_is_workspace = source_group
-            .and_then(|gid| self.tab_groups.get(&gid))
-            .is_some_and(|g| !g.pinned && !g.collapsed);
-        source_is_workspace && would_change_membership
+        match target_group_id.and_then(|gid| self.tab_groups.get(&gid)) {
+            Some(group) => group.workspace_id != tab_workspace_id,
+            None => false,
+        }
     }
 
     fn new_workspace(&mut self, ctx: &mut ViewContext<Self>) -> TabGroupId {
@@ -28563,10 +28560,10 @@ impl Workspace {
                 was_pinned && expanded_target.is_some() && !target_group_pinned;
 
             if expanded_target != source_group && !pinned_into_unpinned_group {
-                // ALL-view prohibition: a workspace member may not change membership via drag.
-                // `expanded_target != source_group` here means the outcome WOULD change group_id
-                // (including expanded_target == None, i.e. dragged into the ungrouped gap).
-                if self.ws_drag_rejected(source_group, /* would_change_membership */ true) {
+                // v2 prohibition: a drag may not move a tab into a group that
+                // belongs to a DIFFERENT workspace than the tab. Ungroup
+                // (expanded_target == None) is always allowed.
+                if self.ws_drag_rejected(self.tabs[current_index].workspace_id, expanded_target) {
                     return;
                 }
 
@@ -28661,9 +28658,12 @@ impl Workspace {
 
             // LAST check before the swap — after the pinned-mismatch return and the
             // neighbor_collapsed_group hop block, so those legitimate paths still run.
-            let neighbor_group = self.tabs.get(new_index).and_then(|t| t.group_id);
-            let crosses_membership = dragged_group != neighbor_group;
-            if self.ws_drag_rejected(dragged_group, crosses_membership) {
+            // v2: reject a swap into a neighbor whose group belongs to a different
+            // workspace than the dragged tab.
+            if self.ws_drag_rejected(
+                self.tabs[current_index].workspace_id,
+                self.tabs[new_index].group_id,
+            ) {
                 return;
             }
 

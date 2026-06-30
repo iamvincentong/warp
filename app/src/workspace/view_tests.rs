@@ -4432,45 +4432,68 @@ fn delete_inactive_workspace_keeps_active() {
 // integration level. These tests pin down the membership policy itself.
 // ---------------------------------------------------------------------------
 
-/// Layout helper: workspace A (unpinned group, 2 members), an ungrouped tab,
-/// workspace B (unpinned group, 1 member). ALL view is active
-/// (`active_workspace_id == None`). Returns `(workspace_a_id, workspace_b_id)`.
-fn ws_with_two_workspaces_and_gap(
+// v2 (Task 6): the guard now rejects a drag whose drop would move a tab into a
+// group belonging to a DIFFERENT workspace than the tab. Signature is
+// `ws_drag_rejected(tab_workspace_id, target_group_id)`. The v1 tests below were
+// re-pointed from the old `(source_group, would_change_membership: bool)` form to
+// this 2-arg form, asserting the v2 cross-workspace rule honestly.
+
+/// Inserts a group with the given `workspace_id` and returns its id.
+fn insert_group_in_workspace(
     workspace: &mut Workspace,
-    ctx: &mut ViewContext<Workspace>,
-) -> (TabGroupId, TabGroupId) {
-    // mock_workspace starts with 1 tab; add 3 more for a total of 4:
-    // [A0, A1, ungrouped, B0].
-    workspace.add_terminal_tab(false, ctx);
-    workspace.add_terminal_tab(false, ctx);
-    workspace.add_terminal_tab(false, ctx);
-    assert_eq!(workspace.tab_count(), 4);
-
-    let a = workspace.new_workspace(ctx); // unpinned, expanded by construction
-    let b = workspace.new_workspace(ctx);
-
-    workspace.assign_tab_to_group(0, Some(a), ctx);
-    workspace.assign_tab_to_group(1, Some(a), ctx);
-    // index 2 stays ungrouped (the gap)
-    workspace.assign_tab_to_group(3, Some(b), ctx);
-
-    // ALL view is the default; assert it explicitly.
-    assert!(workspace.active_workspace_id().is_none(), "ALL view must be active");
-    (a, b)
+    ws: Option<TabGroupId>,
+) -> TabGroupId {
+    let mut g = TabGroup::new();
+    g.workspace_id = ws;
+    let id = g.id;
+    workspace.tab_groups.insert(id, g);
+    id
 }
 
 #[test]
-fn all_view_rejects_member_into_other_workspace() {
+fn drag_guard_rejects_cross_workspace_group() {
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
         workspace.update(&mut app, |workspace, ctx| {
-            let (a, _b) = ws_with_two_workspaces_and_gap(workspace, ctx);
-            // A0 (workspace member) dragged so its outcome would change membership.
+            let a = workspace.new_workspace(ctx);
+            // group belongs to ALL-level (None)
+            let all_group = insert_group_in_workspace(workspace, None);
+            // tab in workspace A dropping onto an ALL-level group -> reject
             assert!(
-                workspace.ws_drag_rejected(Some(a), true),
-                "member changing membership in ALL view must be rejected"
+                workspace.ws_drag_rejected(Some(a), Some(all_group)),
+                "W-tab onto ALL-level group must be rejected"
+            );
+            // same-workspace target -> allow
+            let a_group = insert_group_in_workspace(workspace, Some(a));
+            assert!(
+                !workspace.ws_drag_rejected(Some(a), Some(a_group)),
+                "W-tab onto same-workspace group must be allowed"
+            );
+            // None target (ungroup / loose) -> allow
+            assert!(
+                !workspace.ws_drag_rejected(Some(a), None),
+                "ungroup target must always be allowed"
+            );
+        });
+    });
+}
+
+#[test]
+fn all_view_rejects_member_into_other_workspace() {
+    // v2: a tab in workspace A dropped onto a group in workspace B is rejected.
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let a = workspace.new_workspace(ctx);
+            let b = workspace.new_workspace(ctx);
+            let b_group = insert_group_in_workspace(workspace, Some(b));
+            assert!(
+                workspace.ws_drag_rejected(Some(a), Some(b_group)),
+                "tab in A dropped onto a group in B must be rejected"
             );
         });
     });
@@ -4478,17 +4501,18 @@ fn all_view_rejects_member_into_other_workspace() {
 
 #[test]
 fn all_view_rejects_member_into_ungrouped_gap() {
+    // v2: ungroup (target None) is ALWAYS allowed — a tab dragged into the loose
+    // gap keeps its workspace and just loses its group. (Re-pointed: v1 rejected
+    // this; v2 explicitly permits it.)
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
         workspace.update(&mut app, |workspace, ctx| {
-            let (a, _b) = ws_with_two_workspaces_and_gap(workspace, ctx);
-            // Dragging into the ungrouped gap => expanded_target == None => would
-            // change membership => rejected.
+            let a = workspace.new_workspace(ctx);
             assert!(
-                workspace.ws_drag_rejected(Some(a), true),
-                "member dragged into the ungrouped gap must be rejected"
+                !workspace.ws_drag_rejected(Some(a), None),
+                "dragging into the ungrouped gap (ungroup) must be allowed in v2"
             );
         });
     });
@@ -4496,17 +4520,19 @@ fn all_view_rejects_member_into_ungrouped_gap() {
 
 #[test]
 fn all_view_rejects_member_swap_past_foreign_neighbor() {
+    // v2: swap target is the neighbor's group; if that group is in another
+    // workspace the swap is rejected.
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
         workspace.update(&mut app, |workspace, ctx| {
-            let (a, _b) = ws_with_two_workspaces_and_gap(workspace, ctx);
-            // Swap fallthrough: dragged group (A) != neighbor group => crosses
-            // membership => rejected.
+            let a = workspace.new_workspace(ctx);
+            let b = workspace.new_workspace(ctx);
+            let b_group = insert_group_in_workspace(workspace, Some(b));
             assert!(
-                workspace.ws_drag_rejected(Some(a), true),
-                "member swapping across a workspace boundary must be rejected"
+                workspace.ws_drag_rejected(Some(a), Some(b_group)),
+                "swapping a tab in A past a neighbor in B must be rejected"
             );
         });
     });
@@ -4514,91 +4540,35 @@ fn all_view_rejects_member_swap_past_foreign_neighbor() {
 
 #[test]
 fn all_view_allows_ungrouped_into_group() {
+    // v2: a loose (ALL-level, workspace None) tab joining an ALL-level group is
+    // allowed because both are workspace None.
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
-        workspace.update(&mut app, |workspace, ctx| {
-            let (_a, _b) = ws_with_two_workspaces_and_gap(workspace, ctx);
-            // Ungrouped source (source_group == None) may still join a group.
+        workspace.update(&mut app, |workspace, _ctx| {
+            let all_group = insert_group_in_workspace(workspace, None);
             assert!(
-                !workspace.ws_drag_rejected(None, true),
-                "an ungrouped source may join a group"
+                !workspace.ws_drag_rejected(None, Some(all_group)),
+                "an ALL-level tab may join an ALL-level group"
             );
         });
     });
 }
 
 #[test]
-fn all_view_allows_pinned_into_pinned() {
-    let _pinned_guard = FeatureFlag::PinnedTabs.override_enabled(true);
+fn all_view_allows_same_workspace_group_join() {
+    // v2: a tab in workspace A joining a group also in workspace A is allowed.
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
         workspace.update(&mut app, |workspace, ctx| {
-            ws_with_two_workspaces_and_gap(workspace, ctx);
-            // A pinned source group is not a workspace; its drags are unaffected.
-            let mut pinned = TabGroup::new();
-            pinned.pinned = true;
-            let pinned_id = pinned.id;
-            workspace.tab_groups.insert(pinned_id, pinned);
+            let a = workspace.new_workspace(ctx);
+            let a_group = insert_group_in_workspace(workspace, Some(a));
             assert!(
-                !workspace.ws_drag_rejected(Some(pinned_id), true),
-                "pinned-group source keeps existing drag behavior"
-            );
-        });
-    });
-}
-
-#[test]
-fn all_view_allows_within_block_reorder() {
-    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
-    App::test((), |mut app| async move {
-        initialize_app(&mut app);
-        let workspace = mock_workspace(&mut app);
-        workspace.update(&mut app, |workspace, ctx| {
-            let (a, _b) = ws_with_two_workspaces_and_gap(workspace, ctx);
-            // Within-block reorder: membership does not change.
-            assert!(
-                !workspace.ws_drag_rejected(Some(a), false),
-                "reordering within the same workspace block must be allowed"
-            );
-        });
-    });
-}
-
-#[test]
-fn all_view_guard_allows_collapsed_source_group() {
-    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
-    App::test((), |mut app| async move {
-        initialize_app(&mut app);
-        let workspace = mock_workspace(&mut app);
-        workspace.update(&mut app, |workspace, ctx| {
-            let (a, _b) = ws_with_two_workspaces_and_gap(workspace, ctx);
-            // A collapsed source group is not a "real workspace" for this guard.
-            workspace.tab_groups.get_mut(&a).unwrap().collapsed = true;
-            assert!(
-                !workspace.ws_drag_rejected(Some(a), true),
-                "collapsed-group source keeps existing drag behavior"
-            );
-        });
-    });
-}
-
-#[test]
-fn all_view_guard_off_when_pill_active() {
-    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
-    App::test((), |mut app| async move {
-        initialize_app(&mut app);
-        let workspace = mock_workspace(&mut app);
-        workspace.update(&mut app, |workspace, ctx| {
-            let (a, _b) = ws_with_two_workspaces_and_gap(workspace, ctx);
-            // With a pill active (not ALL), the guard is off.
-            workspace.set_active_workspace_id(Some(a), ctx);
-            assert!(
-                !workspace.ws_drag_rejected(Some(a), true),
-                "guard is only active in the ALL view"
+                !workspace.ws_drag_rejected(Some(a), Some(a_group)),
+                "joining a group in the same workspace must be allowed"
             );
         });
     });
@@ -4611,9 +4581,10 @@ fn all_view_guard_off_when_grouped_tabs_disabled() {
         initialize_app(&mut app);
         let workspace = mock_workspace(&mut app);
         workspace.update(&mut app, |workspace, _ctx| {
-            // No group setup needed; guard short-circuits on the flag.
+            // Even a cross-workspace target is allowed when the flag is off.
+            let foreign = insert_group_in_workspace(workspace, Some(TabGroup::new().id));
             assert!(
-                !workspace.ws_drag_rejected(Some(TabGroup::new().id), true),
+                !workspace.ws_drag_rejected(None, Some(foreign)),
                 "guard is a no-op when GroupedTabs is disabled"
             );
         });
