@@ -3585,12 +3585,16 @@ fn test_new_tab_in_active_workspace_joins_it() {
             // Open a terminal while that workspace is active.
             workspace.add_terminal_tab(false, ctx);
 
-            // The new tab must belong to the active workspace (not None).
+            // v2: the new tab joins the workspace via `workspace_id`, ungrouped.
             let new_index = workspace.active_tab_index();
             assert_eq!(
-                workspace.tabs[new_index].group_id,
+                workspace.tabs[new_index].workspace_id,
                 Some(ws_id),
                 "tab opened inside an active workspace must join it",
+            );
+            assert_eq!(
+                workspace.tabs[new_index].group_id, None,
+                "workspace membership is the loose axis, not group_id",
             );
         });
     });
@@ -4804,6 +4808,54 @@ fn ordered_workspace_ids_only_workspaces() {
             let ids = workspace.ordered_workspace_ids();
             assert!(ids.contains(&w));
             assert_eq!(ids.len(), 1, "only the workspace, not the group");
+        });
+    });
+}
+
+// ── v2-T4: creation inheritance via new_tab_index_and_group triple ──────────
+
+#[test]
+fn new_tab_in_workspace_inherits_workspace_not_group() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let w = workspace.new_workspace(ctx);
+            workspace.set_active_workspace_id(Some(w), ctx);
+            workspace.add_terminal_tab(false, ctx);
+            let i = workspace.active_tab_index();
+            assert_eq!(
+                workspace.tabs[i].workspace_id,
+                Some(w),
+                "new tab joins the active workspace via workspace_id"
+            );
+            assert_eq!(
+                workspace.tabs[i].group_id, None,
+                "new tab in a workspace is ungrouped"
+            );
+        });
+    });
+}
+
+#[test]
+fn new_group_in_workspace_belongs_to_it() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let w = workspace.new_workspace(ctx);
+            workspace.set_active_workspace_id(Some(w), ctx);
+            workspace.create_new_tab_group(ctx);
+            let gid = workspace.tabs.iter().find_map(|t| t.group_id).unwrap();
+            assert_eq!(
+                workspace.tab_groups[&gid].workspace_id,
+                Some(w),
+                "group created while a workspace pill is active belongs to it"
+            );
         });
     });
 }

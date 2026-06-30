@@ -4219,7 +4219,7 @@ impl Workspace {
         } else {
             let home_pane = super::home::create_home_pane(ctx);
             placeholder_pane = Some(home_pane.as_pane().id());
-            self.add_tab_from_existing_pane(home_pane, 0, None, ctx);
+            self.add_tab_from_existing_pane(home_pane, 0, None, None, ctx);
 
             // If we can't start a terminal session to run the onboarding flow, show the Warp Home
             // placeholder along with Warp Drive.
@@ -6976,7 +6976,8 @@ impl Workspace {
 
     /// Creates a new tab group containing a single new tab.
     fn create_new_tab_group(&mut self, ctx: &mut ViewContext<Self>) {
-        let group = TabGroup::new();
+        let mut group = TabGroup::new();
+        group.workspace_id = self.active_workspace_id; // group belongs to the active workspace (None in ALL)
         let group_id = group.id;
         self.tab_groups.insert(group_id, group);
         self.add_new_session_tab_with_default_mode(
@@ -6995,6 +6996,8 @@ impl Workspace {
 
         if let Some(tab) = self.tabs.get_mut(new_tab_index) {
             tab.group_id = Some(group_id);
+            // The member adopts its group's workspace (v2 invariant).
+            tab.workspace_id = self.active_workspace_id;
         }
 
         self.move_tab_to_index(new_tab_index, target, ctx);
@@ -8591,8 +8594,14 @@ impl Workspace {
             EditorLayout::NewTab => {
                 // File notebooks join the active tab's group (if any)
                 // and stay contiguous instead of splitting it.
-                let (new_idx, group_id) = self.new_tab_index_and_group(ctx);
-                self.add_tab_from_existing_pane(Box::new(pane), new_idx, group_id, ctx);
+                let (new_idx, workspace_id, group_id) = self.new_tab_index_and_group(ctx);
+                self.add_tab_from_existing_pane(
+                    Box::new(pane),
+                    new_idx,
+                    workspace_id,
+                    group_id,
+                    ctx,
+                );
             }
             EditorLayout::SplitPane => {
                 self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
@@ -8782,8 +8791,14 @@ impl Workspace {
             EditorLayout::NewTab => {
                 // A code file opened in a new tab joins the active tab's group
                 // (if any) and stays contiguous instead of splitting it.
-                let (new_idx, group_id) = self.new_tab_index_and_group(ctx);
-                self.add_tab_from_existing_pane(Box::new(pane), new_idx, group_id, ctx);
+                let (new_idx, workspace_id, group_id) = self.new_tab_index_and_group(ctx);
+                self.add_tab_from_existing_pane(
+                    Box::new(pane),
+                    new_idx,
+                    workspace_id,
+                    group_id,
+                    ctx,
+                );
             }
             EditorLayout::SplitPane => {
                 self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
@@ -8848,8 +8863,14 @@ impl Workspace {
         } else {
             // Feature flag disabled: use the original behavior of opening in a new tab
             let new_pane = CodeDiffPane::from_view(view, ctx);
-            let (new_idx, group_id) = self.new_tab_index_and_group(ctx);
-            self.add_tab_from_existing_pane(Box::new(new_pane), new_idx, group_id, ctx);
+            let (new_idx, workspace_id, group_id) = self.new_tab_index_and_group(ctx);
+            self.add_tab_from_existing_pane(
+                Box::new(new_pane),
+                new_idx,
+                workspace_id,
+                group_id,
+                ctx,
+            );
         }
     }
 
@@ -12635,44 +12656,57 @@ impl Workspace {
     }
 
     /// Returns where a newly-opened tab should be inserted and the group it
-    /// should inherit, driven by the `NewTabPlacement` setting:
-    /// - `AfterCurrentTab` lands right after the active tab and inherits its
-    ///   group, so a new tab joins the group you're currently working in.
-    /// - `AfterAllTabs` lands at the very end of the bar, outside any group, so
-    ///   there is always a way to open a top-level tab even when every tab is
-    ///   grouped.
-    fn new_tab_index_and_group(&self, ctx: &AppContext) -> (usize, Option<TabGroupId>) {
-        let active_group_id = if FeatureFlag::GroupedTabs.is_enabled() {
-            // When a workspace pill is active, a new tab must join that
-            // workspace — otherwise it is created ungrouped and the
-            // active-workspace filter hides it (a tab opened "inside" the
-            // workspace would vanish). Fall back to the focused tab's group
-            // when in the ALL view (no active workspace).
-            self.active_workspace_id.or_else(|| {
-                self.tabs
-                    .get(self.active_tab_index)
-                    .and_then(|tab| tab.group_id)
-            })
+    /// should inherit, so it joins the active tab's group (keeping that group
+    /// contiguous) instead of splitting it. Honors the `NewTabPlacement`
+    /// setting within the group's bounds.
+    fn new_tab_index_and_group(
+        &self,
+        ctx: &AppContext,
+    ) -> (usize, Option<TabGroupId>, Option<TabGroupId>) {
+        let (workspace_id, group_id) = if FeatureFlag::GroupedTabs.is_enabled() {
+            match self.active_workspace_id {
+                // Pill active: new tab joins the workspace, ungrouped.
+                Some(w) => (Some(w), None),
+                // ALL view: inherit the focused tab's group for accordion grouping.
+                None => (
+                    None,
+                    self.tabs
+                        .get(self.active_tab_index)
+                        .and_then(|t| t.group_id),
+                ),
+            }
         } else {
-            None
+            (None, None)
         };
 
-        match TabSettings::as_ref(ctx).new_tab_placement {
-            // End of the bar, outside any group.
-            NewTabPlacement::AfterAllTabs => (self.tab_count(), None),
-            NewTabPlacement::AfterCurrentTab => {
-                let insert_idx = self.active_tab_index + 1;
-                // A standalone (ungrouped) new tab must not land inside the
-                // pinned region; a tab joining a group already sits wherever its
-                // group lives.
-                let insert_idx = if active_group_id.is_none() {
-                    self.clamp_to_unpinned_region(&self.tabs, insert_idx)
+        let insert_idx = match TabSettings::as_ref(ctx).new_tab_placement {
+            NewTabPlacement::AfterAllTabs => {
+                if let Some(w) = workspace_id {
+                    // End of the workspace's filtered run (workspace axis is loose).
+                    self.tabs
+                        .iter()
+                        .rposition(|t| t.workspace_id == Some(w))
+                        .map(|p| p + 1)
+                        .unwrap_or_else(|| self.tab_count())
                 } else {
-                    insert_idx
-                };
-                (insert_idx, active_group_id)
+                    group_id
+                        .and_then(|gid| self.index_after_group(gid))
+                        .unwrap_or_else(|| self.tab_count())
+                }
             }
-        }
+            NewTabPlacement::AfterCurrentTab => self.active_tab_index + 1,
+        };
+
+        // A standalone (ungrouped, no-workspace) new tab must not land inside
+        // the pinned region; a tab joining a group/workspace already sits where
+        // that group/workspace lives.
+        let insert_idx = if group_id.is_none() && workspace_id.is_none() {
+            self.clamp_to_unpinned_region(&self.tabs, insert_idx)
+        } else {
+            insert_idx
+        };
+
+        (insert_idx, workspace_id, group_id)
     }
 
     pub fn add_tab_with_pane_layout(
@@ -12720,14 +12754,14 @@ impl Workspace {
 
         // Compute where the new tab goes and whether it inherits a group, then
         // insert it. An empty workspace has no active tab to key off of, so it
-        // takes index 0 with no group; otherwise position and group membership
-        // follow the `NewTabPlacement` setting.
-        let (insert_idx, inherited_group_id) = if self.tab_count() == 0 {
-            (0, None)
+        // takes index 0 with no group; the helper covers every other case.
+        let (insert_idx, inherited_workspace_id, inherited_group_id) = if self.tab_count() == 0 {
+            (0, None, None)
         } else {
             self.new_tab_index_and_group(ctx)
         };
         self.tabs.insert(insert_idx, TabData::new(new_pane_group));
+        self.tabs[insert_idx].workspace_id = inherited_workspace_id;
         self.tab_mru_order
             .push(self.tabs[insert_idx].pane_group.id());
         self.activate_tab_internal(insert_idx, ctx);
@@ -12781,6 +12815,7 @@ impl Workspace {
         &mut self,
         pane: Box<dyn AnyPaneContent>,
         new_idx: usize,
+        workspace_id: Option<TabGroupId>,
         group_id: Option<TabGroupId>,
         ctx: &mut ViewContext<Self>,
     ) {
@@ -12809,6 +12844,9 @@ impl Workspace {
             self.tab_mru_order.push(self.tabs[new_idx].pane_group.id());
             self.activate_tab_internal(new_idx, ctx);
         }
+
+        // The new tab inherits the active workspace (loose axis).
+        self.tabs[self.active_tab_index].workspace_id = workspace_id;
 
         // Join the active tab's group when one exists.
         if let Some(group_id) = group_id {
@@ -12932,8 +12970,8 @@ impl Workspace {
 
         // A code file opened in a new tab joins the active tab's group (if any)
         // and stays contiguous instead of splitting it.
-        let (new_idx, group_id) = self.new_tab_index_and_group(ctx);
-        self.add_tab_from_existing_pane(Box::new(pane), new_idx, group_id, ctx);
+        let (new_idx, workspace_id, group_id) = self.new_tab_index_and_group(ctx);
+        self.add_tab_from_existing_pane(Box::new(pane), new_idx, workspace_id, group_id, ctx);
     }
 
     pub fn add_tab_for_new_code_file(&mut self, ctx: &mut ViewContext<Self>) {
@@ -12984,8 +13022,14 @@ impl Workspace {
                 EditorLayout::NewTab => {
                     // A new code file opened in a new tab joins the active tab's
                     // group (if any) and stays contiguous instead of splitting it.
-                    let (new_idx, group_id) = self.new_tab_index_and_group(ctx);
-                    self.add_tab_from_existing_pane(Box::new(pane), new_idx, group_id, ctx);
+                    let (new_idx, workspace_id, group_id) = self.new_tab_index_and_group(ctx);
+                    self.add_tab_from_existing_pane(
+                        Box::new(pane),
+                        new_idx,
+                        workspace_id,
+                        group_id,
+                        ctx,
+                    );
                 }
                 EditorLayout::SplitPane => {
                     self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
@@ -16559,9 +16603,15 @@ impl Workspace {
                     return;
                 };
                 // Ensure the new tab lands at the correct index and inherits correct group.
-                let (new_tab_index, group_id) = self.new_tab_index_and_group(ctx);
+                let (new_tab_index, workspace_id, group_id) = self.new_tab_index_and_group(ctx);
                 let source_pane_group = pane_group.downgrade();
-                self.add_tab_from_existing_pane(removed_pane, new_tab_index, group_id, ctx);
+                self.add_tab_from_existing_pane(
+                    removed_pane,
+                    new_tab_index,
+                    workspace_id,
+                    group_id,
+                    ctx,
+                );
                 // Mark the new tab so closing it can move the pane back.
                 if let Some(new_pane_group) =
                     self.get_pane_group_view(self.active_tab_index).cloned()
@@ -16611,6 +16661,9 @@ impl Workspace {
                                 self.add_tab_from_existing_pane(
                                     pane,
                                     workspace_tab_index,
+                                    // Drag/drop workspace inheritance is handled
+                                    // by a separate task; preserve current group-only behavior.
+                                    None,
                                     inherited_group,
                                     ctx,
                                 );
