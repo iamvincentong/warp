@@ -4372,14 +4372,15 @@ fn delete_workspace_unassigns_members_and_resets_active() {
             assert_eq!(workspace.tab_count(), 2);
 
             let id = workspace.new_workspace(ctx);
-            workspace.assign_tab_to_group(0, Some(id), ctx);
-            workspace.assign_tab_to_group(1, Some(id), ctx);
+            // v2: workspace membership is `workspace_id`, distinct from `group_id`.
+            workspace.tabs[0].workspace_id = Some(id);
+            workspace.tabs[1].workspace_id = Some(id);
             workspace.set_active_workspace_id(Some(id), ctx);
 
             workspace.delete_workspace(id, ctx);
 
             assert!(
-                workspace.tabs.iter().all(|t| t.group_id != Some(id)),
+                workspace.tabs.iter().all(|t| t.workspace_id != Some(id)),
                 "members unassigned"
             );
             assert!(
@@ -4729,6 +4730,80 @@ fn assign_to_group_adopts_group_workspace() {
                 Some(w),
                 "tab must adopt the group's workspace_id"
             );
+        });
+    });
+}
+
+// ── v2-T3: migrate group_id-as-workspace read sites to workspace_id ─────────
+
+#[test]
+fn keep_predicate_filters_by_workspace_id() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let w = workspace.new_workspace(ctx);
+            workspace.tabs[0].workspace_id = Some(w);
+            // tab 1 stays ALL-level (workspace_id == None).
+            workspace.set_active_workspace_id(Some(w), ctx);
+            let visible = workspace.workspace_visible_tab_indices();
+            assert_eq!(visible, vec![0], "only the workspace-w tab is visible");
+        });
+    });
+}
+
+#[test]
+fn delete_workspace_clears_workspace_id_not_group_id() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let w = workspace.new_workspace(ctx);
+            workspace.tabs[0].workspace_id = Some(w);
+            let gid = {
+                let mut g = TabGroup::new();
+                g.workspace_id = Some(w);
+                let id = g.id;
+                workspace.tab_groups.insert(id, g);
+                id
+            };
+            workspace.tabs[0].group_id = Some(gid);
+            workspace.delete_workspace(w, ctx);
+            assert_eq!(workspace.tabs[0].workspace_id, None, "tab falls to ALL");
+            assert_eq!(
+                workspace.tabs[0].group_id,
+                Some(gid),
+                "tab keeps its group"
+            );
+            assert_eq!(
+                workspace.tab_groups[&gid].workspace_id, None,
+                "group falls to ALL-level"
+            );
+            assert!(
+                !workspace.tab_groups.contains_key(&w),
+                "workspace row removed"
+            );
+        });
+    });
+}
+
+#[test]
+fn ordered_workspace_ids_only_workspaces() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let w = workspace.new_workspace(ctx);
+            workspace.create_new_tab_group(ctx); // a non-workspace group
+            let ids = workspace.ordered_workspace_ids();
+            assert!(ids.contains(&w));
+            assert_eq!(ids.len(), 1, "only the workspace, not the group");
         });
     });
 }

@@ -1905,7 +1905,7 @@ fn render_groups(
     // rows still carry their GLOBAL `tab_index`, so downstream consumers and the
     // drop-index path see no index drift.
     let active_ws = workspace.active_workspace_id();
-    let keep = |tab: &TabData| active_ws.map_or(true, |id| tab.group_id == Some(id));
+    let keep = |tab: &TabData| active_ws.map_or(true, |id| tab.workspace_id == Some(id));
     let visible_tabs: Vec<(usize, Option<Vec<PaneId>>)> = if query.is_empty() {
         workspace
             .tabs

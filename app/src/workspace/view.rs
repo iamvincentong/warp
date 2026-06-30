@@ -7081,36 +7081,52 @@ impl Workspace {
     /// removes the (now empty) group row, and resets the active pill to ALL if
     /// this workspace was active.
     fn delete_workspace(&mut self, id: TabGroupId, ctx: &mut ViewContext<Self>) {
-        // 1. Unassign all members (group_id = None). Collect indices first to
-        //    satisfy the borrow checker; assign_tab_to_group takes &mut self.
-        let member_indices: Vec<usize> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.group_id == Some(id))
-            .map(|(i, _)| i)
-            .collect();
-        for idx in member_indices {
-            self.assign_tab_to_group(idx, None, ctx);
+        // Tabs in this workspace fall to ALL (keep their group_id).
+        for tab in self.tabs.iter_mut().filter(|t| t.workspace_id == Some(id)) {
+            tab.workspace_id = None;
         }
-        // 2. Remove the group row (now empty). Harmless no-op if assign already
-        //    pruned it; kept for clarity and the no-members case.
+        // Groups belonging to this workspace become ALL-level (keep group_id grouping).
+        for group in self
+            .tab_groups
+            .values_mut()
+            .filter(|g| g.workspace_id == Some(id))
+        {
+            group.workspace_id = None;
+        }
         self.tab_groups.remove(&id);
-        // 3. If it was the active pill, reset to ALL.
         if self.active_workspace_id == Some(id) {
             self.active_workspace_id = None;
         }
         ctx.notify();
     }
 
+    /// Test helper mirroring the vertical-tabs keep predicate: indices of tabs
+    /// visible under the current active workspace pill (`None` = ALL view).
+    #[cfg(test)]
+    pub(crate) fn workspace_visible_tab_indices(&self) -> Vec<usize> {
+        let active = self.active_workspace_id;
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| active.map_or(true, |id| t.workspace_id == Some(id)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// Workspace ids in canonical (block / pill / snapshot) order: by first-member
     /// index in self.tabs. Empty groups sort to the end by insertion-stable order.
     fn ordered_workspace_ids(&self) -> Vec<TabGroupId> {
-        let mut ids: Vec<TabGroupId> = self.tab_groups.keys().copied().collect();
-        ids.sort_by_key(|gid| {
+        let mut ids: Vec<TabGroupId> = self
+            .tab_groups
+            .iter()
+            .filter(|(_, g)| g.is_workspace)
+            .map(|(id, _)| *id)
+            .collect();
+        // Stable order by first member tab's position (workspace axis), empty last.
+        ids.sort_by_key(|wid| {
             self.tabs
                 .iter()
-                .position(|t| t.group_id == Some(*gid))
+                .position(|t| t.workspace_id == Some(*wid))
                 .unwrap_or(usize::MAX)
         });
         ids
@@ -28696,7 +28712,7 @@ impl Workspace {
             self.tabs
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| t.group_id == Some(id))
+                .filter(|(_, t)| t.workspace_id == Some(id))
                 .map(|(i, _)| i)
                 .collect()
         });
