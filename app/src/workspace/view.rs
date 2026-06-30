@@ -3950,6 +3950,19 @@ impl Workspace {
                                 None
                             };
 
+                        // Cross-membership invariant repair (spec §6 enforcement
+                        // point #6): a tab's group must belong to the tab's
+                        // workspace. Defends against legacy/corrupt rows; drop
+                        // the group_id if the restored group's workspace differs.
+                        let tab_ws = self.tabs[tab_index].workspace_id;
+                        if let Some(gid) = self.tabs[tab_index].group_id {
+                            let group_ws =
+                                self.tab_groups.get(&gid).and_then(|g| g.workspace_id);
+                            if group_ws != tab_ws {
+                                self.tabs[tab_index].group_id = None;
+                            }
+                        }
+
                         let pane_group = self.tabs[tab_index].pane_group.clone();
 
                         if let Some(left_panel_snapshot) = &saved_tab.left_panel {
@@ -12874,11 +12887,17 @@ impl Workspace {
             me.handle_file_tree_event(pane_group, event, ctx)
         });
 
-        // Compute where the new tab goes and whether it inherits a group, then
-        // insert it. An empty workspace has no active tab to key off of, so it
-        // takes index 0 with no group; the helper covers every other case.
+        // Compute where the new tab goes and which group it inherits, then
+        // insert it. An empty tab list takes index 0; it still inherits the
+        // active workspace (when a pill is active) so the first tab created in
+        // an empty workspace doesn't fall to ALL and vanish from that pill.
         let (insert_idx, inherited_workspace_id, inherited_group_id) = if self.tab_count() == 0 {
-            (0, None, None)
+            let active_ws = if FeatureFlag::GroupedTabs.is_enabled() {
+                self.active_workspace_id
+            } else {
+                None
+            };
+            (0, active_ws, None)
         } else {
             self.new_tab_index_and_group(ctx)
         };

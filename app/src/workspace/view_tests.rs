@@ -4811,6 +4811,39 @@ fn new_tab_in_workspace_inherits_workspace_not_group() {
 }
 
 #[test]
+fn first_tab_in_empty_active_workspace_inherits_it() {
+    // Regression (final-review finding): the tab_count()==0 creation branch
+    // hardcoded (0, None, None), so the FIRST tab created while an empty
+    // workspace pill was active fell to ALL and vanished from that pill.
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // Empty the tab list directly. We avoid close_tab here because
+            // closing the LAST tab routes through the window-close confirmation
+            // path, which hangs in the unit harness. We only need tab_count()==0
+            // to exercise the empty-workspace creation branch.
+            workspace.tabs.clear();
+            assert_eq!(workspace.tab_count(), 0);
+
+            let w = workspace.new_workspace(ctx);
+            workspace.set_active_workspace_id(Some(w), ctx);
+
+            // First tab created into the empty active workspace.
+            workspace.add_terminal_tab(false, ctx);
+            let i = workspace.active_tab_index();
+            assert_eq!(
+                workspace.tabs[i].workspace_id,
+                Some(w),
+                "first tab in an empty active workspace must inherit it (not fall to ALL)"
+            );
+        });
+    });
+}
+
+#[test]
 fn new_group_in_workspace_belongs_to_it() {
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
 
