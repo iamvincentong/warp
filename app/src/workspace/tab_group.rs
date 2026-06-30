@@ -32,6 +32,12 @@ pub struct TabGroup {
     pub draggable_state: DraggableState,
     /// True when this whole group is pinned to the front of the tab list.
     pub pinned: bool,
+    /// True when this TabGroup is a Workspace (renders as a pill), false when it
+    /// is an accordion tab-group. Discriminates the two concepts that share this type.
+    pub is_workspace: bool,
+    /// For a group (is_workspace == false): which workspace it belongs to.
+    /// `None` = an ALL-level group. Ignored when is_workspace == true.
+    pub workspace_id: Option<TabGroupId>,
 }
 
 impl TabGroup {
@@ -44,7 +50,21 @@ impl TabGroup {
             collapsed: false,
             draggable_state: Default::default(),
             pinned: false,
+            is_workspace: false,
+            workspace_id: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_tab_group_defaults_is_workspace_false() {
+        let g = TabGroup::new();
+        assert!(!g.is_workspace);
+        assert_eq!(g.workspace_id, None);
     }
 }
 

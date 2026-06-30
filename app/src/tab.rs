@@ -185,6 +185,9 @@ pub struct TabData {
     pub detached: bool,
     /// Tab group this tab belongs to, if any
     pub group_id: Option<TabGroupId>,
+    /// Workspace this tab belongs to, if any. Distinct from `group_id`: a tab can
+    /// be in a workspace AND a group (the group must belong to the same workspace).
+    pub workspace_id: Option<TabGroupId>,
     /// True while this tab is in the active multi-selection (shift-click range
     /// or cmd-click toggle).
     pub in_multi_selection: bool,
@@ -208,6 +211,7 @@ impl TabData {
             indicator_hover_state: Default::default(),
             detached: false,
             group_id: None,
+            workspace_id: None,
             in_multi_selection: false,
             pinned: false,
         }

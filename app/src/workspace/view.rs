@@ -3887,6 +3887,8 @@ impl Workspace {
                                     // Pinned Tabs feature is enabled.
                                     pinned: FeatureFlag::PinnedTabs.is_enabled()
                                         && group_snapshot.pinned,
+                                    is_workspace: false,
+                                    workspace_id: None,
                                 },
                             )
                         })
