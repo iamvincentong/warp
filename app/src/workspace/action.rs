@@ -269,6 +269,13 @@ pub enum WorkspaceAction {
     SetWorkspaceColor(TabGroupId),
     /// Deletes the given workspace.
     DeleteWorkspace(TabGroupId),
+    /// Moves a single tab into the given workspace (`None` = ALL), degrouping
+    /// it. Dispatched by the tab context menu's "Move to workspace" submenu.
+    MoveTabToWorkspace(usize, Option<TabGroupId>),
+    /// Moves a whole group (and its member tabs) into the given workspace
+    /// (`None` = ALL). Dispatched by the group kebab "Move group to workspace"
+    /// submenu.
+    MoveGroupToWorkspace(TabGroupId, Option<TabGroupId>),
     /// Opens the right-click context menu for a workspace pill (Rename / Set
     /// color / Delete) anchored at the pointer.
     ToggleWorkspacePillContextMenu {
@@ -958,6 +965,8 @@ impl WorkspaceAction {
             | RenameWorkspace(_)
             | SetWorkspaceColor(_)
             | DeleteWorkspace(_)
+            | MoveTabToWorkspace(..)
+            | MoveGroupToWorkspace(..)
             | NewTabGroupFromTab(_)
             | MoveTabToGroup { .. }
             | RemoveTabFromGroup(_)

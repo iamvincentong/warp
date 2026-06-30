@@ -4859,3 +4859,71 @@ fn new_group_in_workspace_belongs_to_it() {
         });
     });
 }
+
+#[test]
+fn move_tab_to_workspace_degroups() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let a = workspace.new_workspace(ctx);
+            let b = workspace.new_workspace(ctx);
+            let gid = {
+                let mut group = TabGroup::new();
+                group.workspace_id = Some(a);
+                let id = group.id;
+                workspace.tab_groups.insert(id, group);
+                id
+            };
+            workspace.tabs[0].workspace_id = Some(a);
+            workspace.tabs[0].group_id = Some(gid);
+
+            workspace.move_tab_to_workspace(0, Some(b), ctx);
+
+            assert_eq!(workspace.tabs[0].workspace_id, Some(b));
+            assert_eq!(
+                workspace.tabs[0].group_id, None,
+                "moving a tab degroups it"
+            );
+        });
+    });
+}
+
+#[test]
+fn move_group_to_workspace_relocates_members() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            workspace.add_terminal_tab(false, ctx);
+            let a = workspace.new_workspace(ctx);
+            let b = workspace.new_workspace(ctx);
+            let gid = {
+                let mut group = TabGroup::new();
+                group.workspace_id = Some(a);
+                let id = group.id;
+                workspace.tab_groups.insert(id, group);
+                id
+            };
+            workspace.tabs[0].workspace_id = Some(a);
+            workspace.tabs[0].group_id = Some(gid);
+            workspace.tabs[1].workspace_id = Some(a);
+            workspace.tabs[1].group_id = Some(gid);
+
+            workspace.move_group_to_workspace(gid, Some(b), ctx);
+
+            assert_eq!(workspace.tab_groups[&gid].workspace_id, Some(b));
+            assert_eq!(workspace.tabs[0].workspace_id, Some(b));
+            assert_eq!(workspace.tabs[1].workspace_id, Some(b));
+            assert_eq!(
+                workspace.tabs[0].group_id,
+                Some(gid),
+                "members keep their group"
+            );
+        });
+    });
+}

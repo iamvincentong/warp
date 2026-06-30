@@ -7080,6 +7080,44 @@ impl Workspace {
         id
     }
 
+    /// Moves a single tab into workspace `ws` (or ALL when `None`) and
+    /// degroups it: its old group belonged to the old workspace, so the tab
+    /// lands loose in the destination.
+    fn move_tab_to_workspace(
+        &mut self,
+        tab_index: usize,
+        ws: Option<TabGroupId>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(tab) = self.tabs.get_mut(tab_index) {
+            tab.workspace_id = ws;
+            tab.group_id = None; // degroup: its old group belonged to the old workspace
+        }
+        ctx.notify();
+    }
+
+    /// Relocates a whole group into workspace `ws` (or ALL when `None`): the
+    /// group and every member tab move together, members keeping their
+    /// `group_id` so the group stays intact.
+    fn move_group_to_workspace(
+        &mut self,
+        group_id: TabGroupId,
+        ws: Option<TabGroupId>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(group) = self.tab_groups.get_mut(&group_id) {
+            group.workspace_id = ws;
+        }
+        for tab in self
+            .tabs
+            .iter_mut()
+            .filter(|t| t.group_id == Some(group_id))
+        {
+            tab.workspace_id = ws; // members ride along, keep group_id
+        }
+        ctx.notify();
+    }
+
     /// Deletes the given workspace: unassigns all its members back to ALL,
     /// removes the (now empty) group row, and resets the active pill to ALL if
     /// this workspace was active.
@@ -24010,6 +24048,12 @@ impl TypedActionView for Workspace {
                 self.toggle_workspace_pill_context_menu(*id, Vector2F::zero(), ctx)
             }
             DeleteWorkspace(id) => self.delete_workspace(*id, ctx),
+            MoveTabToWorkspace(tab_index, ws) => {
+                self.move_tab_to_workspace(*tab_index, *ws, ctx)
+            }
+            MoveGroupToWorkspace(group_id, ws) => {
+                self.move_group_to_workspace(*group_id, *ws, ctx)
+            }
             ToggleWorkspacePillContextMenu { group_id, position } => {
                 self.toggle_workspace_pill_context_menu(*group_id, *position, ctx)
             }
