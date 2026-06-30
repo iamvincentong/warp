@@ -40,17 +40,94 @@ shipped accordion's render-time `group_id` scan).
   keeps `group_id: Option<TabGroupId>`.
 - **Cross-membership invariant:** a tab's `group_id`, when set, must point to a
   group whose `workspace_id == tab.workspace_id`. A tab cannot be in a group
-  that belongs to a different workspace. Enforced on every move/assign.
-- Vec order is **display order only**; `workspace_id`/`group_id` are labels, not
-  position constraints.
+  that belongs to a different workspace. **Enforcement is enumerated, not
+  blanket** — see "Invariant enforcement points" below; the central chokepoint
+  is `assign_tab_to_group` (`view.rs:7561`), which today validates only group
+  existence and must be extended.
+- **Storage retains v1's group contiguity** (correction to an earlier draft): a
+  *group's* member tabs remain a contiguous run in the Vec, because the shipped
+  drag hops a tab into the group's contiguous block
+  (`hop_tab_to_index`, `view.rs:28382-28389`) and the accordion renders a
+  contiguous `take_while` run (`vertical_tabs.rs:2076-2085`). v2 does **not**
+  remove this. What v2 adds is a *workspace* filter layer (`workspace_id`) on top
+  — `workspace_id` is a pure label (no contiguity requirement of its own), but
+  `group_id` keeps its existing contiguity behavior. "Loose storage" applies only
+  to the workspace axis, not the group axis.
+
+### Invariant enforcement points (explicit)
+
+The cross-membership invariant must be enforced/maintained at each of:
+1. `assign_tab_to_group` (`view.rs:7561`) — when setting `group_id`, also set the
+   tab's `workspace_id` to the target group's `workspace_id` (a tab joining a
+   group adopts that group's workspace). Setting `group_id = None` leaves
+   `workspace_id` unchanged.
+2. **Move tab → workspace** — sets `workspace_id`, clears `group_id` (no group to
+   conflict with).
+3. **Move group → workspace** — sets the group's `workspace_id` and every member
+   tab's `workspace_id` to the same value (members keep `group_id`; invariant
+   preserved because group and members move together).
+4. **Drag** (ALL view) — the guard rejects any drop that would set `group_id` to
+   a group whose `workspace_id != tab.workspace_id` (see Drag).
+5. **Delete workspace** — clears `workspace_id` on its tabs *and* its groups to
+   `None` together (both fall to ALL-level; invariant preserved).
+6. **Persistence load** — after restore, any tab whose restored `group_id` points
+   to a group with a mismatched `workspace_id` is repaired (drop the `group_id`),
+   defending against legacy/corrupt rows.
+
+## Migration: v1 stores workspace membership AS `group_id`
+
+This is the largest and most error-prone part of v2, and the original draft
+under-counted it. In v1 a tab's **workspace membership is its `group_id`**
+(`active_workspace_id` is itself a `TabGroupId`, and a tab is "in" the active
+workspace when `tab.group_id == active_workspace_id`). v2 introduces a distinct
+`workspace_id`; **every site that reads `group_id` as workspace membership must be
+migrated to `workspace_id`.** The enumerated sites (verified in code):
+
+1. **Keep predicate** (`vertical_tabs.rs:1911`): today
+   `active_ws.map_or(true, |id| tab.group_id == Some(id))`.
+   → `... tab.workspace_id == Some(id)`.
+2. **Filtered-drop members builder** (`view.rs:28589`): derives the active
+   workspace's member set via `t.group_id == Some(active_workspace_id)`.
+   → `t.workspace_id == Some(active_workspace_id)`.
+3. **New-tab join** (`new_tab_index_and_group`, `view.rs:~12603`): currently
+   returns `active_workspace_id` AS the new tab's `group_id`. → must return a
+   `(insert_idx, workspace_id, group_id)` triple: in pill view
+   `workspace_id = Some(active)`, `group_id = None`; in ALL fall back to the
+   focused tab's `group_id` for grouping and `workspace_id = None`. Thread
+   `workspace_id` through the three `add_tab*` call sites that consume it
+   (`8551`, `8742`, `8808` / `add_tab_from_existing_pane`).
+4. **`ordered_workspace_ids()`** (`view.rs:7116`): enumerates *all* `tab_groups`
+   as pills and sorts by `group_id`-first-member position. → filter to
+   `is_workspace == true`; order by a workspace-stable key (e.g. creation order
+   or `workspace_id` first-member) that does **not** assume a tab carries
+   `group_id == workspace_id` (no v2 tab does).
+5. **`delete_workspace`** (`view.rs:7091`): filters members by
+   `t.group_id == Some(id)` and unassigns `group_id`. → must clear
+   `t.workspace_id` (and member groups' `workspace_id`) instead (see Operations).
+6. **`new_workspace`** (`view.rs:7080`): identical to `create_new_tab_group`
+   today. → set `is_workspace = true`.
+7. **Snapshot filter** (`app_state.rs` / save path): serializes only `tab_groups`
+   referenced by some tab's `group_id`. v2 `is_workspace` groups are referenced
+   via `workspace_id`, not `group_id`, so they'd be dropped. → include
+   `is_workspace` groups and `workspace_id`-referenced groups unconditionally.
+8. **Active-workspace ordinal** (v1 persistence): the ordinal is a position within
+   the `group_id`-referenced snapshot vec, which excludes `is_workspace` pills →
+   `position()` yields `None` and the active pill never restores. → compute the
+   ordinal against the full ordered-workspace list (item 4), independent of the
+   `group_id` reference filter.
+
+The plan must treat these as explicit, individually-tested migration steps. A
+missed site silently reintroduces the v1 collision.
 
 ## Views & rendering
 
 `app/src/workspace/view/vertical_tabs.rs`.
 
 - **Pill strip:** renders only `TabGroup`s with `is_workspace == true`, in
-  canonical order (`ordered_workspace_ids()` filtered to workspaces). `ALL`
-  first, then workspace pills, then `+`.
+  canonical order. Requires migrating `ordered_workspace_ids()` (Migration §4):
+  filter to `is_workspace == true` and order by a workspace-stable key (not the
+  v1 `group_id`-first-member sort, which assumed `group_id == workspace_id`).
+  `ALL` first, then workspace pills, then `+`.
 - **Workspace pill active (DC):** drawer shows tabs with `workspace_id == DC`.
   Among them, groups with `workspace_id == DC` render as collapsible accordion
   sections (existing accordion), with DC's ungrouped tabs alongside. The
@@ -60,9 +137,14 @@ shipped accordion's render-time `group_id` scan).
 - **Empty workspace:** empty filtered list; new tabs created while it's active
   get `workspace_id` set (see Operations) so they appear.
 
-Filtering predicates:
-- Pill view DC: `tab.workspace_id == Some(DC)`.
-- ALL: no `workspace_id` filter (all tabs); groups render by `group_id` as today.
+Filtering predicates (these are migrations of the v1 `group_id` predicate, not
+no-ops — see Migration §1):
+- Pill view DC: keep predicate becomes `tab.workspace_id == Some(DC)`.
+- ALL: no `workspace_id` filter (all tabs); the accordion renders by `group_id`
+  via the existing contiguous `take_while` scan (`vertical_tabs.rs:2076`) — that
+  scan needs **no** change, since groups already render by `group_id` alone, so
+  ALL-level and workspace groups both appear in ALL. Only the keep predicate
+  (workspace filter) changes.
 
 ## Operations & membership rules
 
@@ -94,16 +176,38 @@ Filtering predicates:
   `workspace_id` against the tab's). In practice ALL-level tabs
   (`workspace_id == None`) group with ALL-level groups; DC tabs group with DC
   groups; a DC tab cannot join GROUP AVENGER by drag.
-- The v1 ALL drag guard is **repurposed**: from "reject any membership change"
-  → "reject any drag that would change a tab's `workspace_id`, OR set
-  `group_id` to a group whose `workspace_id` differs from the tab's." Same-
-  workspace `group_id` changes via drag remain allowed (accordion grouping).
+- The v1 ALL drag guard **must be re-signed, not repurposed in place.** v1's
+  `ws_drag_rejected(source_group: Option<TabGroupId>, would_change_membership:
+  bool)` (`view.rs:7066`) (a) early-returns when `active_workspace_id.is_some()`,
+  (b) detects "is a workspace" via a pinned/collapsed heuristic, and (c) has **no
+  access to the target group or the dragged tab's `workspace_id`** — so it
+  cannot express the v2 check. The new signature must take the **resolved target
+  group** (or its `workspace_id`) and the **dragged tab's `workspace_id`**:
+  ```rust
+  fn ws_drag_rejected(
+      &self,
+      tab_workspace_id: Option<TabGroupId>,
+      target_group_id: Option<TabGroupId>, // the group the drop would join, or None
+  ) -> bool
+  ```
+  Reject when the target group exists and its `workspace_id != tab_workspace_id`.
+  Remove the `active_workspace_id.is_some()` short-circuit (the check applies in
+  both ALL and pill views now) and replace the pinned/collapsed heuristic with the
+  new `is_workspace` flag where "is this a workspace" is needed. The plan must
+  thread the target group id from the drop site (`on_tab_drag`,
+  `assign_tab_to_group` call at `~28169`) into this guard — the v1 call sites pass
+  only `source_group`, so they change.
 
-**Delete workspace (non-destructive):** tabs with `workspace_id == id` →
-`workspace_id = None` (fall to ALL); groups with `workspace_id == id` →
-`workspace_id = None` (become ALL-level, keep `group_id`). The workspace
+**Delete workspace (non-destructive):** v1's `delete_workspace` (`view.rs:7091`)
+filters members by `t.group_id == Some(id)` and clears `group_id` — that is the
+v1 group-as-workspace semantics and must be **rewritten** (Migration §5): clear
+`t.workspace_id` (not `group_id`) on tabs with `workspace_id == id` → `None`
+(fall to ALL, keeping any `group_id`); set `workspace_id = None` on groups with
+`workspace_id == id` (become ALL-level, keep `group_id`). The workspace
 `TabGroup` row is removed. If it was the active pill, reset active to ALL
-(`None`). Nothing is closed.
+(`None`). Nothing is closed. (Note: a tab keeps its `group_id` here, and its
+group also fell to ALL-level, so the invariant — both now `workspace_id = None` —
+holds.)
 
 **Delete group:** existing behavior — members `group_id = None`, group row
 removed.
@@ -117,26 +221,57 @@ Migrations (one combined migration dir is fine):
 - `tab_groups` += `workspace_id INTEGER NULL REFERENCES tab_groups(id)`
 - `tabs` += `workspace_id INTEGER NULL REFERENCES tab_groups(id)`
 
-Both `workspace_id` columns store the active workspace's **DB row id** and follow
-the same Uuid↔row-id remap-on-load already in `sqlite.rs` (a fresh `TabGroupId`
-is minted per `tab_groups` row on load; resolve `workspace_id` via the existing
-`row_id → TabGroupId` map). The v1 `windows.active_tab_group_id` column and its
-ordinal round-trip stay unchanged.
+Both `workspace_id` columns store a referenced `tab_groups` **DB row id**.
+
+**Self-FK forward-reference (the new wrinkle — requires a two-pass load).** On
+load (`sqlite.rs:~2470`) the `row_id → TabGroupId` map is built **incrementally
+inside the tab_groups loop**, so a group whose `workspace_id` points at a
+*later* `tab_groups` row is a forward reference not yet in the map. The v1
+`tabs.tab_group_id` path works only because it resolves in a **separate** tabs
+loop that runs after the tab_groups loop completes (`sqlite.rs:~2509`). For
+`tab_groups.workspace_id` we must do the same: **two passes over tab_groups** —
+pass 1 mints all `TabGroupId`s and fully populates the map; pass 2 resolves each
+group's `workspace_id` self-FK via the now-complete map. `tabs.workspace_id`
+resolves in the tabs loop like `tab_group_id` does (map already complete). Do
+**not** assume single-pass resolution.
+
+**Flag-gate `tabs.workspace_id` restore identically to `group_id`** (v1 gates
+`group_id` at `view.rs:3919-3921`): only assign a restored
+`saved_tab.workspace_id` when `FeatureFlag::GroupedTabs.is_enabled()` AND the
+referenced workspace group exists in `self.tab_groups`; otherwise force
+`workspace_id = None`. Without this, a flag-off session carries stale
+`workspace_id` and breaks the "stock behavior when off" guarantee.
+
+**Snapshot must serialize `is_workspace` groups** (Migration §7): the v1 save
+filter keeps only `group_id`-referenced groups; `is_workspace` pills (referenced
+via `workspace_id`, not `group_id`) would be dropped. Include `is_workspace`
+groups and `workspace_id`-referenced groups unconditionally.
+
+**Active-workspace ordinal** (Migration §8): compute against the full
+ordered-workspace list, not the `group_id`-referenced snapshot vec, or the active
+pill never restores. The v1 `windows.active_tab_group_id` column stays; only the
+ordinal *computation source* changes.
 
 `WindowSnapshot`/`TabGroupSnapshot`/`TabSnapshot` (`app/src/app_state.rs`) gain
 the matching in-memory fields (`is_workspace`, `workspace_id`).
 
 ## Child-tab color override
 
-`app/src/tab.rs` `SelectedTabColor::resolve` today:
-`selected_color.resolve(default_directory_color)`.
-
-New rule: a tab's **effective default** is its group's color (when the tab is in
-a group and the tab's own `selected_color == Unset`); an explicit
-`selected_color` still wins. Resolution order for a grouped tab:
-1. tab's explicit `selected_color` (if `Color`/`Cleared`) → use it;
-2. else the group's color (if the group has one);
-3. else `default_directory_color`.
+**The change is at the render call site, NOT inside `resolve()`.** `resolve`
+(`tab.rs:102`) takes a single `default` arg, and `color()` (`tab.rs:191`) calls
+`self.selected_color.resolve(self.default_directory_color)` — neither has access
+to the tab's group or the group's color, so inheritance cannot live inside
+`tab.rs`. Keep `resolve()`/`color()` unchanged. At the **render site**
+(`vertical_tabs.rs`, which already knows the row's group), compute the effective
+default and pass it in:
+```rust
+// group_color = the row's group's resolved color, if the tab is grouped
+let effective_default = group_color.or(tab.default_directory_color);
+let shown = tab.selected_color.resolve(effective_default);
+```
+So precedence becomes: explicit `selected_color` (`Color`/`Cleared`) wins → else
+group color → else `default_directory_color`. This reuses `resolve`'s existing
+`Unset → default` fallback by making `default` = group-color-or-dir-color.
 
 The existing per-tab color menu item already lets a user set `selected_color`, so
 override is reachable today — this change only alters the *default* (inherit
@@ -183,6 +318,25 @@ Unit (`-p warp`, harness has no rendered frame → test logic via helpers, not
   `selected_color` overrides; ungrouped falls to `default_directory_color`.
 - persistence round-trip: `is_workspace` + both `workspace_id` columns survive
   save/load via the remap.
+- **self-FK two-pass load:** a group whose `workspace_id` references a
+  later-inserted `tab_groups` row (forward reference) resolves correctly to the
+  right workspace after load (the test must order rows so the FK points forward).
+- **`is_workspace` group serialized:** a workspace with zero `group_id`-member
+  tabs still survives save/load (not dropped by the snapshot filter).
+- **active-pill restore:** create workspaces, select one, save/load → the active
+  pill restores (ordinal computed against the workspace list, not group_id refs).
+- **flag-off stock behavior:** with `GroupedTabs` disabled, a snapshot carrying
+  `workspace_id` restores with `workspace_id = None` (no filtering, stock drawer).
+- **`assign_tab_to_group` invariant:** assigning a tab to a group sets the tab's
+  `workspace_id` to the group's `workspace_id`; assigning to a group of a
+  different workspace either adopts the group's workspace or is rejected per the
+  guard — assert the invariant holds after the call.
+- **drag guard signature:** `ws_drag_rejected(tab_workspace_id, target_group_id)`
+  rejects a drop onto a group whose `workspace_id` differs; allows same-workspace
+  and `None`-target drops. (Helper-level test, per harness limits.)
+- **new_tab_index_and_group triple:** in pill view returns
+  `workspace_id=Some(active), group_id=None`; in ALL returns `workspace_id=None`
+  and inherits the focused tab's `group_id`.
 
 Manual (`./script/run --features vertical_tabs --features grouped_tabs`): run the
 AVENGER/DC reference scenario end to end; move a tab and a group across
