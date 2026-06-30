@@ -3567,6 +3567,36 @@ fn test_new_tab_group_from_tab_keeps_tab_in_place() {
 }
 
 #[test]
+fn test_new_tab_in_active_workspace_joins_it() {
+    // Regression: opening a terminal while a workspace pill is active must
+    // assign the new tab to that workspace, or the active-workspace filter
+    // hides it (a tab opened "inside" the workspace would vanish).
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // Create an empty workspace and make it the active pill.
+            let ws_id = workspace.new_workspace(ctx);
+            workspace.set_active_workspace_id(Some(ws_id), ctx);
+
+            // Open a terminal while that workspace is active.
+            workspace.add_terminal_tab(false, ctx);
+
+            // The new tab must belong to the active workspace (not None).
+            let new_index = workspace.active_tab_index();
+            assert_eq!(
+                workspace.tabs[new_index].group_id,
+                Some(ws_id),
+                "tab opened inside an active workspace must join it",
+            );
+        });
+    });
+}
+
+#[test]
 fn test_new_tab_group_from_selected_tabs_anchors_at_earliest_tab() {
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
 

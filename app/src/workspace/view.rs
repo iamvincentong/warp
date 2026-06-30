@@ -12616,9 +12616,16 @@ impl Workspace {
     ///   grouped.
     fn new_tab_index_and_group(&self, ctx: &AppContext) -> (usize, Option<TabGroupId>) {
         let active_group_id = if FeatureFlag::GroupedTabs.is_enabled() {
-            self.tabs
-                .get(self.active_tab_index)
-                .and_then(|tab| tab.group_id)
+            // When a workspace pill is active, a new tab must join that
+            // workspace — otherwise it is created ungrouped and the
+            // active-workspace filter hides it (a tab opened "inside" the
+            // workspace would vanish). Fall back to the focused tab's group
+            // when in the ALL view (no active workspace).
+            self.active_workspace_id.or_else(|| {
+                self.tabs
+                    .get(self.active_tab_index)
+                    .and_then(|tab| tab.group_id)
+            })
         } else {
             None
         };
