@@ -663,55 +663,99 @@ impl Workspace {
         ctx.notify();
     }
 
-    /// Builds the "Move to group" submenu. One builder serves both parent
-    /// menus: `Some(tab_index)` for the single-tab pane menu, `None` for the
-    /// multi-tab selection menu. Destination groups exclude the source's own
-    /// group (no useful move) and follow panel order so the submenu visually
-    /// matches what the user sees in the tabs sidebar.
-    pub(super) fn build_move_to_group_sidecar_items(
+    /// Builds the tab "Move to workspace" submenu (v2). Lists every workspace
+    /// (`ordered_workspace_ids`) plus an `ALL` entry, each dispatching
+    /// `MoveTabToWorkspace` — which DEGROUPS the tab (it leaves its current
+    /// group because that group belongs to the old workspace). This is distinct
+    /// from the old `MoveTabToGroup` assign path.
+    ///
+    /// One builder serves both parent menus: `Some(tab_index)` for the
+    /// single-tab pane menu, `None` for the multi-tab selection menu. The source
+    /// tab's current workspace is excluded (no useful move). The `ALL` entry is
+    /// shown only when the tab is currently in some workspace.
+    pub(super) fn build_move_tab_to_workspace_sidecar_items(
         &self,
         tab_index: Option<usize>,
     ) -> Vec<MenuItem<WorkspaceAction>> {
-        // Exclude the source's current group (if any) — there's nowhere to
-        // move it to. For a mixed selection (no shared group) every
-        // destination stays available.
-        let excluded_group = match tab_index {
-            Some(idx) => self.tabs.get(idx).and_then(|tab| tab.group_id),
-            None => self.selection_shared_group(),
+        // The multi-tab selection path has no single source tab index, so the
+        // move action needs a concrete index. For now the sidecar only drives
+        // the single-tab menu's workspace move; fall back to empty otherwise.
+        let Some(tab_index) = tab_index else {
+            return vec![];
         };
 
-        let mut groups_with_first_index: Vec<(TabGroupId, usize)> = self
-            .tab_groups
-            .keys()
-            .copied()
-            .filter(|gid| Some(*gid) != excluded_group)
-            .filter_map(|gid| {
-                group_member_indices(&self.tabs, gid)
-                    .next()
-                    .map(|idx| (gid, idx))
-            })
-            .collect();
-        groups_with_first_index.sort_by_key(|(_, idx)| *idx);
+        let current_workspace = self.tabs.get(tab_index).and_then(|tab| tab.workspace_id);
 
-        groups_with_first_index
-            .into_iter()
-            .map(|(group_id, _)| {
-                let label = self
-                    .tab_groups
-                    .get(&group_id)
-                    .and_then(|g| g.name.clone())
-                    .unwrap_or_else(|| "Untitled group".to_string());
-                let action = match tab_index {
-                    Some(tab_index) => WorkspaceAction::MoveTabToGroup {
-                        tab_index,
-                        group_id,
-                    },
-                    None => WorkspaceAction::MoveSelectedTabsToGroup { group_id },
-                };
+        let mut items = vec![];
+
+        // "ALL" target: move the tab out of any workspace. Only useful when the
+        // tab is currently in a workspace.
+        if current_workspace.is_some() {
+            items.push(
+                MenuItemFields::new("ALL")
+                    .with_on_select_action(WorkspaceAction::MoveTabToWorkspace(tab_index, None))
+                    .into_item(),
+            );
+        }
+
+        for ws in self.ordered_workspace_ids() {
+            if Some(ws) == current_workspace {
+                continue;
+            }
+            let label = self
+                .tab_groups
+                .get(&ws)
+                .and_then(|g| g.name.clone())
+                .unwrap_or_else(|| "Untitled".to_string());
+            items.push(
                 MenuItemFields::new(label)
-                    .with_on_select_action(action)
-                    .into_item()
-            })
-            .collect()
+                    .with_on_select_action(WorkspaceAction::MoveTabToWorkspace(tab_index, Some(ws)))
+                    .into_item(),
+            );
+        }
+
+        items
+    }
+
+    /// Builds the group-header kebab "Move group to workspace" submenu. Lists
+    /// every workspace plus `ALL`, each dispatching `MoveGroupToWorkspace` —
+    /// which relocates the whole group (members ride along, keeping `group_id`).
+    /// The group's current workspace is excluded.
+    pub(super) fn build_move_group_to_workspace_sidecar_items(
+        &self,
+        group_id: TabGroupId,
+    ) -> Vec<MenuItem<WorkspaceAction>> {
+        let current_workspace = self.tab_groups.get(&group_id).and_then(|g| g.workspace_id);
+
+        let mut items = vec![];
+
+        if current_workspace.is_some() {
+            items.push(
+                MenuItemFields::new("ALL")
+                    .with_on_select_action(WorkspaceAction::MoveGroupToWorkspace(group_id, None))
+                    .into_item(),
+            );
+        }
+
+        for ws in self.ordered_workspace_ids() {
+            if Some(ws) == current_workspace || ws == group_id {
+                continue;
+            }
+            let label = self
+                .tab_groups
+                .get(&ws)
+                .and_then(|g| g.name.clone())
+                .unwrap_or_else(|| "Untitled".to_string());
+            items.push(
+                MenuItemFields::new(label)
+                    .with_on_select_action(WorkspaceAction::MoveGroupToWorkspace(
+                        group_id,
+                        Some(ws),
+                    ))
+                    .into_item(),
+            );
+        }
+
+        items
     }
 }

@@ -355,8 +355,9 @@ use crate::shell_indicator::ShellIndicatorType;
 use crate::tab::{
     color_picker_menu_items, tab_position_id, uses_vertical_tabs, ColorPickerTarget,
     NewSessionMenuItem, PaneNameMenuTarget, SelectedTabColor, TabBarState, TabComponent, TabData,
-    TabTelemetryAction, COMPACT_TAB_WIDTH_THRESHOLD, MOVE_TO_GROUP_LABEL, TAB_BAR_BORDER_HEIGHT,
-    TAB_INDICATOR_HEIGHT, TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD,
+    TabTelemetryAction, COMPACT_TAB_WIDTH_THRESHOLD, MOVE_GROUP_TO_WORKSPACE_LABEL,
+    MOVE_TO_GROUP_LABEL, TAB_BAR_BORDER_HEIGHT, TAB_INDICATOR_HEIGHT,
+    TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD,
 };
 use crate::tab_configs::action_sidecar::SidecarItemKind;
 use crate::tab_configs::remove_confirmation_dialog::{
@@ -1171,6 +1172,11 @@ pub struct Workspace {
     /// tab group; each selection dispatches `WorkspaceAction::MoveTabToGroup`.
     move_to_group_sidecar_menu: ViewHandle<Menu<WorkspaceAction>>,
     show_move_to_group_sidecar: bool,
+    /// Which parent menu label opened the move-destination sidecar, so the
+    /// overlay anchors against the correct submenu-parent save position.
+    /// `MOVE_TO_GROUP_LABEL` (tab → workspace) or `MOVE_GROUP_TO_WORKSPACE_LABEL`
+    /// (group → workspace).
+    move_to_group_sidecar_parent_label: &'static str,
     tab_config_action_sidecar_item: Option<SidecarItemKind>,
     tab_config_action_sidecar_mouse_states: crate::tab_configs::action_sidecar::SidecarMouseStates,
     remove_tab_config_confirmation_dialog: ViewHandle<RemoveTabConfigConfirmationDialog>,
@@ -3464,6 +3470,7 @@ impl Workspace {
             new_session_sidecar_add_repo_mouse_state: Default::default(),
             move_to_group_sidecar_menu,
             show_move_to_group_sidecar: false,
+            move_to_group_sidecar_parent_label: MOVE_TO_GROUP_LABEL,
             tab_config_action_sidecar_item: None,
             tab_config_action_sidecar_mouse_states: Default::default(),
             remove_tab_config_confirmation_dialog:
@@ -10067,6 +10074,15 @@ impl Workspace {
                         .into_item(),
                 );
             }
+            // "Move group to workspace" submenu parent — selecting/hovering it
+            // opens the label-driven move-destination sidecar populated with the
+            // workspace list (dispatching `MoveGroupToWorkspace`). Shown only
+            // when at least one workspace exists as a destination.
+            if self.tab_groups.values().any(|g| g.is_workspace) {
+                items.push(
+                    MenuItemFields::new_submenu(MOVE_GROUP_TO_WORKSPACE_LABEL).into_item(),
+                );
+            }
             items
         };
 
@@ -10167,9 +10183,12 @@ impl Workspace {
     /// Opens the sidecar when "Move to group" is hovered, hides it otherwise.
     /// Handles both the single-tab pane menu and the multi-tab selection menu.
     fn update_move_to_group_sidecar(&mut self, ctx: &mut ViewContext<Self>) {
-        // If neither menu is open, nothing to update.
+        // If no menu that can open the move-destination sidecar is open, nothing
+        // to update. All three parent menus share the same `tab_right_click_menu`
+        // view handle but are distinguished by which `show_*` flag is set.
         if self.show_tab_right_click_menu.is_none()
             && self.show_tab_selection_right_click_menu.is_none()
+            && self.show_tab_group_right_click_menu.is_none()
         {
             return;
         }
@@ -10195,14 +10214,36 @@ impl Workspace {
             return;
         };
 
-        if label == MOVE_TO_GROUP_LABEL {
+        // The move-destination sidecar is label-driven: which parent label is
+        // hovered selects which destination list to populate. Today:
+        //   - MOVE_TO_GROUP_LABEL ("Move to workspace") on the tab menu →
+        //     workspace list, dispatching `MoveTabToWorkspace` (degroups the tab).
+        //   - MOVE_GROUP_TO_WORKSPACE_LABEL on the group-header kebab menu →
+        //     workspace list, dispatching `MoveGroupToWorkspace` (relocates the
+        //     whole group).
+        let (sidecar_items, parent_label) = if label == MOVE_TO_GROUP_LABEL {
             // Single-tab pane menu carries a `tab_index`; the multi-tab
             // selection menu has no single source tab so we pass `None` and
             // the sidecar builder infers the multi-tab selection.
             let source_tab_index = self
                 .show_tab_right_click_menu
                 .map(|(tab_index, _)| tab_index);
-            let items = self.build_move_to_group_sidecar_items(source_tab_index);
+            (
+                Some(self.build_move_tab_to_workspace_sidecar_items(source_tab_index)),
+                MOVE_TO_GROUP_LABEL,
+            )
+        } else if label == MOVE_GROUP_TO_WORKSPACE_LABEL {
+            (
+                self.show_tab_group_right_click_menu
+                    .map(|(group_id, _)| self.build_move_group_to_workspace_sidecar_items(group_id)),
+                MOVE_GROUP_TO_WORKSPACE_LABEL,
+            )
+        } else {
+            (None, MOVE_TO_GROUP_LABEL)
+        };
+
+        if let Some(items) = sidecar_items {
+            self.move_to_group_sidecar_parent_label = parent_label;
             if items.is_empty() {
                 self.hide_move_to_group_sidecar(ctx);
                 return;
@@ -10253,8 +10294,10 @@ impl Workspace {
         .finish();
 
         // Flip the anchor side when the sidecar would overflow the window.
+        // Anchor against whichever parent label opened the sidecar.
+        let parent_label = self.move_to_group_sidecar_parent_label;
         let render_left =
-            self.should_render_sidecar_left(MOVE_TO_GROUP_LABEL, MOVE_TO_GROUP_SIDECAR_WIDTH, app);
+            self.should_render_sidecar_left(parent_label, MOVE_TO_GROUP_SIDECAR_WIDTH, app);
         let (offset, parent_anchor, child_anchor) = if render_left {
             (
                 vec2f(-4., 0.),
@@ -10272,7 +10315,7 @@ impl Workspace {
         stack.add_positioned_overlay_child(
             sidecar_element,
             OffsetPositioning::offset_from_save_position_element(
-                MOVE_TO_GROUP_LABEL,
+                parent_label,
                 offset,
                 PositionedElementOffsetBounds::WindowByPosition,
                 parent_anchor,
@@ -27015,6 +27058,10 @@ impl View for Workspace {
                     positioning,
                 );
             }
+
+            // The group kebab menu's "Move group to workspace" item opens the
+            // same label-driven move-destination sidecar as the per-tab menu.
+            self.add_move_to_group_sidecar_overlay(&mut stack, app);
         }
 
         // Render the new session dropdown menu. This is outside the tab bar visibility

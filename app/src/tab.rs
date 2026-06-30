@@ -63,6 +63,12 @@ pub(crate) const TAB_INDICATOR_HEIGHT: f32 = 14.0;
 /// is active — no separate menu is built.)
 pub const MOVE_TO_GROUP_LABEL: &str = "Move to workspace";
 
+/// Label for the tab-group header kebab menu's "Move group to workspace"
+/// submenu parent. Opens the same (label-driven) move-destination sidecar as
+/// [`MOVE_TO_GROUP_LABEL`], but populated with a workspace list that relocates
+/// the whole group (`MoveGroupToWorkspace`) instead of a single tab.
+pub const MOVE_GROUP_TO_WORKSPACE_LABEL: &str = "Move group to workspace";
+
 /// Decides which tab-group context-menu entries apply to a tab, based on its
 /// group membership, whether it is the sole member of that group, and whether
 /// any *other* groups exist.

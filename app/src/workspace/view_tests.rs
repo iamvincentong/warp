@@ -4896,6 +4896,60 @@ fn move_tab_to_workspace_degroups() {
 }
 
 #[test]
+fn move_tab_to_workspace_sidecar_dispatches_degroup_not_assign() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let a = workspace.new_workspace(ctx);
+            let b = workspace.new_workspace(ctx);
+            // Tab starts in workspace `a`.
+            workspace.tabs[0].workspace_id = Some(a);
+
+            let items = workspace.build_move_tab_to_workspace_sidecar_items(Some(0));
+
+            // Collect (label, action) pairs.
+            let actions: Vec<WorkspaceAction> = items
+                .iter()
+                .filter_map(|item| match item {
+                    MenuItem::Item(fields) => fields.on_select_action().cloned(),
+                    _ => None,
+                })
+                .collect();
+
+            // Must route through the degroup path, never the assign-to-group path.
+            assert!(
+                actions
+                    .iter()
+                    .all(|a| matches!(a, WorkspaceAction::MoveTabToWorkspace(0, _))),
+                "every sidecar item must dispatch MoveTabToWorkspace (degroup), not MoveTabToGroup"
+            );
+            // ALL entry (None) + workspace `b` (Some(b)); `a` is excluded as the source.
+            assert!(
+                actions
+                    .iter()
+                    .any(|act| matches!(act, WorkspaceAction::MoveTabToWorkspace(0, None))),
+                "expected an ALL entry"
+            );
+            assert!(
+                actions
+                    .iter()
+                    .any(|act| matches!(act, WorkspaceAction::MoveTabToWorkspace(0, Some(w)) if *w == b)),
+                "expected a destination entry for workspace b"
+            );
+            assert!(
+                !actions
+                    .iter()
+                    .any(|act| matches!(act, WorkspaceAction::MoveTabToWorkspace(0, Some(w)) if *w == a)),
+                "the source workspace must be excluded"
+            );
+        });
+    });
+}
+
+#[test]
 fn move_group_to_workspace_relocates_members() {
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
 
