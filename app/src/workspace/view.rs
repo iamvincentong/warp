@@ -7069,7 +7069,8 @@ impl Workspace {
     }
 
     fn new_workspace(&mut self, ctx: &mut ViewContext<Self>) -> TabGroupId {
-        let group = TabGroup::new(); // pinned=false, collapsed=false by construction
+        let mut group = TabGroup::new(); // pinned=false, collapsed=false by construction
+        group.is_workspace = true;
         let id = group.id;
         self.tab_groups.insert(id, group);
         ctx.notify();
@@ -7578,6 +7579,14 @@ impl Workspace {
         }
 
         let previous_group_id = self.tabs[tab_index].group_id;
+        // Maintain the cross-membership invariant: a tab joining a group adopts that
+        // group's workspace. Assigning group_id = None leaves workspace_id unchanged.
+        if let Some(gid) = group_id {
+            if let Some(group) = self.tab_groups.get(&gid) {
+                let group_ws = group.workspace_id;
+                self.tabs[tab_index].workspace_id = group_ws;
+            }
+        }
         self.tabs[tab_index].group_id = group_id;
 
         if let Some(previous_group_id) = previous_group_id {

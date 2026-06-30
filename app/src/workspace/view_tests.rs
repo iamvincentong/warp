@@ -4667,3 +4667,68 @@ fn filtered_reorder_resolves_global_index() {
         "no neighbor below the last tab",
     );
 }
+
+// ── v2-T2: is_workspace discriminator + assign_tab_to_group invariant ──────
+
+#[test]
+fn new_workspace_sets_is_workspace_true() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let id = workspace.new_workspace(ctx);
+            assert!(
+                workspace.tab_groups[&id].is_workspace,
+                "new_workspace must set is_workspace = true"
+            );
+        });
+    });
+}
+
+#[test]
+fn create_group_sets_is_workspace_false() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            workspace.create_new_tab_group(ctx);
+            let gid = workspace.tabs.iter().find_map(|t| t.group_id).unwrap();
+            assert!(
+                !workspace.tab_groups[&gid].is_workspace,
+                "create_new_tab_group must leave is_workspace = false"
+            );
+        });
+    });
+}
+
+#[test]
+fn assign_to_group_adopts_group_workspace() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let w = workspace.new_workspace(ctx);
+            // Insert a group that belongs to workspace w.
+            let gid = {
+                let mut g = TabGroup::new();
+                g.workspace_id = Some(w);
+                let id = g.id;
+                workspace.tab_groups.insert(id, g);
+                id
+            };
+            workspace.assign_tab_to_group(0, Some(gid), ctx);
+            assert_eq!(workspace.tabs[0].group_id, Some(gid));
+            assert_eq!(
+                workspace.tabs[0].workspace_id,
+                Some(w),
+                "tab must adopt the group's workspace_id"
+            );
+        });
+    });
+}
