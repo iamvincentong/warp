@@ -7270,13 +7270,19 @@ impl Workspace {
         let Some(group) = self.tab_groups.get(&group_id) else {
             return;
         };
-        // Seed the editor with the existing name, or the "New Group" default
-        // label when the group is unnamed. `insert_selected_text` selects the
-        // seeded text so the user can type to replace it instantly.
+        // Seed the editor with the existing name, or a default label when the
+        // group is unnamed — "New Workspace" for a workspace pill, "New Group"
+        // for an accordion group. `insert_selected_text` selects the seeded
+        // text so the user can type to replace it instantly.
+        let default_label = if group.is_workspace {
+            "New Workspace"
+        } else {
+            "New Group"
+        };
         let seed_text = group
             .name
             .clone()
-            .unwrap_or_else(|| "New Group".to_string());
+            .unwrap_or_else(|| default_label.to_string());
 
         self.current_workspace_state
             .set_tab_group_being_renamed(group_id);
