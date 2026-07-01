@@ -1255,6 +1255,9 @@ const CONTROL_BAR_SPACING: f32 = 4.;
 const SEARCH_ICON_SIZE: f32 = 12.;
 const SEARCH_BAR_HEIGHT: f32 = 24.;
 const CONTROL_BAR_BUTTON_RADIUS: Radius = Radius::Pixels(4.);
+/// Fixed editing width for a workspace pill's inline rename editor. Buffer
+/// elements panic on an infinite width constraint, so the editor must be bounded.
+const WORKSPACE_PILL_RENAME_WIDTH: f32 = 100.;
 const SPLIT_BUTTON_HEIGHT: f32 = SEARCH_BAR_HEIGHT;
 pub(super) const VERTICAL_TABS_ADD_TAB_POSITION_ID: &str = "vertical_tabs_add_tab_button";
 pub(super) const VERTICAL_TABS_SETTINGS_BUTTON_POSITION_ID: &str = "vertical_tabs_settings_button";
@@ -1681,13 +1684,20 @@ fn render_workspace_pill(
     let sub_text = theme.sub_text_color(theme.background());
 
     // While renaming, the pill is the inline editor — no hover/click chrome,
-    // matching the accordion group-header rename behavior.
+    // matching the accordion group-header rename behavior. The editor MUST be
+    // width-constrained: buffer elements panic on an infinite width constraint
+    // (editor/view/element.rs), and the pill strip is a Min-sized Flex::row
+    // that imposes no width, so wrap it in a fixed-width ConstrainedBox.
     if let Some(editor) = rename_editor {
-        return Container::new(render_inline_tab_rename_editor(&editor, appearance, app))
-            .with_padding(Padding::uniform(3.).with_left(8.).with_right(8.))
-            .with_background(internal_colors::fg_overlay_3(theme))
-            .with_corner_radius(CornerRadius::with_all(CONTROL_BAR_BUTTON_RADIUS))
-            .finish();
+        return Container::new(
+            ConstrainedBox::new(render_inline_tab_rename_editor(&editor, appearance, app))
+                .with_width(WORKSPACE_PILL_RENAME_WIDTH)
+                .finish(),
+        )
+        .with_padding(Padding::uniform(3.).with_left(8.).with_right(8.))
+        .with_background(internal_colors::fg_overlay_3(theme))
+        .with_corner_radius(CornerRadius::with_all(CONTROL_BAR_BUTTON_RADIUS))
+        .finish();
     }
 
     Hoverable::new(mouse_state, move |hover_state| {
