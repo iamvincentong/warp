@@ -1668,6 +1668,11 @@ fn render_workspace_pill(
     // The pill renders the editor in place of the static label so the
     // create-and-rename and right-click Rename flows are usable.
     rename_editor: Option<ViewHandle<EditorView>>,
+    // Persistent mouse state (owned by `Workspace`, keyed by pill identity).
+    // MUST NOT be a fresh `MouseStateHandle` per render or clicks never fire:
+    // `on_click` requires the mouse-down and mouse-up to share one state, and
+    // those events straddle a re-render.
+    mouse_state: MouseStateHandle,
     appearance: &Appearance,
     app: &AppContext,
 ) -> Box<dyn Element> {
@@ -1685,7 +1690,6 @@ fn render_workspace_pill(
             .finish();
     }
 
-    let mouse_state = MouseStateHandle::default();
     Hoverable::new(mouse_state, move |hover_state| {
         let text_color = if active { main_text } else { sub_text };
         let text = Text::new_inline(label.clone(), appearance.ui_font_family(), 12.)
@@ -1735,6 +1739,17 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(4.);
 
+    // Persistent per-pill mouse state, keyed by pill identity. A fresh handle
+    // per render would break clicks (mouse-down/up straddle a re-render).
+    let pill_mouse_state = |key: Option<TabGroupId>| {
+        workspace
+            .workspace_pill_mouse_states
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .clone()
+    };
+
     // ALL pill — active when no workspace is selected.
     row = row.with_child(render_workspace_pill(
         "ALL".to_string(),
@@ -1743,6 +1758,7 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
         WorkspaceAction::SelectWorkspace(None),
         None,
         None,
+        pill_mouse_state(None),
         appearance,
         app,
     ));
@@ -1775,6 +1791,7 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
             // Delete), reusing the tab-group right-click menu pipeline.
             Some(id),
             rename_editor,
+            pill_mouse_state(Some(id)),
             appearance,
             app,
         ));
@@ -1788,6 +1805,7 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
         WorkspaceAction::CreateWorkspace,
         None,
         None,
+        workspace.workspace_add_pill_mouse_state.clone(),
         appearance,
         app,
     ));

@@ -1005,6 +1005,15 @@ pub struct Workspace {
     pub(crate) tab_groups: HashMap<TabGroupId, TabGroup>,
     /// Active workspace pill in the vertical-tabs drawer; `None` = ALL.
     active_workspace_id: Option<TabGroupId>,
+    /// Persistent per-pill mouse state for the workspace switcher strip, keyed
+    /// by pill identity (`None` = the ALL pill, `Some(id)` = a workspace pill).
+    /// Must persist across renders: `Hoverable::on_click` fires only when the
+    /// mouse-up lands on the same state that saw the mouse-down, and those two
+    /// events span a re-render — a fresh `MouseStateHandle` per render would
+    /// drop every click. The `+` pill uses `workspace_add_pill_mouse_state`.
+    workspace_pill_mouse_states: RefCell<HashMap<Option<TabGroupId>, MouseStateHandle>>,
+    /// Persistent mouse state for the `+` (create-workspace) pill.
+    workspace_add_pill_mouse_state: MouseStateHandle,
     /// Per-group hover state for the horizontal tab bar.
     horizontal_tab_group_mouse_states: RefCell<HashMap<TabGroupId, HorizontalTabGroupMouseStates>>,
     tab_rename_editor: ViewHandle<EditorView>,
@@ -3337,6 +3346,8 @@ impl Workspace {
             traffic_light_mouse_states: Default::default(),
             tab_groups: HashMap::new(),
             active_workspace_id: None,
+            workspace_pill_mouse_states: RefCell::default(),
+            workspace_add_pill_mouse_state: MouseStateHandle::default(),
             horizontal_tab_group_mouse_states: RefCell::default(),
             tab_rename_editor: Self::tab_rename_editor(ctx),
             pane_rename_editor: Self::pane_rename_editor(ctx),
