@@ -24192,8 +24192,16 @@ impl TypedActionView for Workspace {
             MoveTabGroupUp(group_id) => self.move_tab_group(*group_id, TabMovement::Left, ctx),
             MoveTabGroupDown(group_id) => self.move_tab_group(*group_id, TabMovement::Right, ctx),
             // ── Tab Workspaces: pill switcher strip ─────────────────────────
-            SelectWorkspace(id) => self.set_active_workspace_id(*id, ctx),
+            SelectWorkspace(id) => {
+                // Clicking a pill doesn't blur the inline rename editor, so
+                // commit any in-progress rename first (mirrors the blur path)
+                // before switching — otherwise the editor stays active.
+                self.finish_tab_group_rename(ctx);
+                self.set_active_workspace_id(*id, ctx);
+            }
             CreateWorkspace => {
+                // Commit an in-progress rename before starting a new one.
+                self.finish_tab_group_rename(ctx);
                 let id = self.new_workspace(ctx);
                 self.set_active_workspace_id(Some(id), ctx);
                 // Open the inline rename editor on the new pill, reusing the
