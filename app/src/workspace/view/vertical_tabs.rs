@@ -693,6 +693,9 @@ impl VerticalTabsDetailHoverState {
 
 pub(super) struct VerticalTabsPanelState {
     scroll_state: ClippedScrollStateHandle,
+    /// Horizontal scroll state for the workspace pill switcher strip, so many
+    /// workspaces can scroll/slide instead of overflowing the panel width.
+    pill_scroll_state: ClippedScrollStateHandle,
     resizable_state: ResizableStateHandle,
     group_mouse_states: RefCell<HashMap<EntityId, PaneGroupStateHandles>>,
     /// Hover states per tab group, keyed by `TabGroupId`.
@@ -735,6 +738,7 @@ impl Default for VerticalTabsPanelState {
     fn default() -> Self {
         Self {
             scroll_state: ClippedScrollStateHandle::default(),
+            pill_scroll_state: ClippedScrollStateHandle::default(),
             resizable_state: resizable_state_handle(PANEL_WIDTH),
             group_mouse_states: RefCell::default(),
             tab_group_mouse_states: RefCell::default(),
@@ -1739,7 +1743,11 @@ fn render_workspace_pill(
 
 /// The workspace switcher strip: `ALL` pill, one pill per workspace (in canonical
 /// `ordered_workspace_ids` order), then a `+` pill that creates a new workspace.
-fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn Element> {
+fn render_workspace_pills(
+    state: &VerticalTabsPanelState,
+    workspace: &Workspace,
+    app: &AppContext,
+) -> Box<dyn Element> {
     let appearance = Appearance::as_ref(app);
     let theme = appearance.theme();
     let active_id = workspace.active_workspace_id();
@@ -1820,7 +1828,20 @@ fn render_workspace_pills(workspace: &Workspace, app: &AppContext) -> Box<dyn El
         app,
     ));
 
-    Container::new(row.finish())
+    // Scroll the strip horizontally so many workspaces slide instead of
+    // overflowing the panel width. Overlayed scrollbar keeps the pills full-height.
+    let scrollable_row = ClippedScrollable::horizontal(
+        state.pill_scroll_state.clone(),
+        row.finish(),
+        ScrollbarWidth::Custom(4.),
+        theme.nonactive_ui_detail().into(),
+        theme.active_ui_detail().into(),
+        ElementFill::None,
+    )
+    .with_overlayed_scrollbar()
+    .finish();
+
+    Container::new(scrollable_row)
         .with_padding(
             Padding::uniform(CONTROL_BAR_VERTICAL_PADDING)
                 .with_left(GROUP_HORIZONTAL_PADDING)
@@ -1854,7 +1875,7 @@ fn render_vertical_tabs_panel(
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     // Workspace switcher strip sits above the search input, behind the flag.
     if FeatureFlag::GroupedTabs.is_enabled() {
-        panel_content = panel_content.with_child(render_workspace_pills(workspace, app));
+        panel_content = panel_content.with_child(render_workspace_pills(state, workspace, app));
     }
     let panel_content = panel_content
         .with_child(render_control_bar(
