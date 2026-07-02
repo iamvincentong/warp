@@ -4354,7 +4354,10 @@ fn active_workspace_survives_snapshot_round_trip() {
         let restored = restored_workspace(&mut app, snap);
         restored.read(&app, |workspace, _| {
             let restored_id = workspace.active_workspace_id();
-            assert!(restored_id.is_some(), "active workspace id should be restored");
+            assert!(
+                restored_id.is_some(),
+                "active workspace id should be restored"
+            );
             assert!(
                 workspace.tab_groups.contains_key(&restored_id.unwrap()),
                 "restored active id must point at a live tab group"
@@ -4387,15 +4390,8 @@ fn delete_workspace_unassigns_members_and_resets_active() {
                 workspace.tabs.iter().all(|t| t.workspace_id != Some(id)),
                 "members unassigned"
             );
-            assert!(
-                !workspace.tab_groups.contains_key(&id),
-                "group row removed"
-            );
-            assert_eq!(
-                workspace.active_workspace_id(),
-                None,
-                "active reset to ALL"
-            );
+            assert!(!workspace.tab_groups.contains_key(&id), "group row removed");
+            assert_eq!(workspace.active_workspace_id(), None, "active reset to ALL");
         });
     });
 }
@@ -4439,10 +4435,7 @@ fn delete_inactive_workspace_keeps_active() {
 // this 2-arg form, asserting the v2 cross-workspace rule honestly.
 
 /// Inserts a group with the given `workspace_id` and returns its id.
-fn insert_group_in_workspace(
-    workspace: &mut Workspace,
-    ws: Option<TabGroupId>,
-) -> TabGroupId {
+fn insert_group_in_workspace(workspace: &mut Workspace, ws: Option<TabGroupId>) -> TabGroupId {
     let mut g = TabGroup::new();
     g.workspace_id = ws;
     let id = g.id;
@@ -4749,11 +4742,7 @@ fn delete_workspace_clears_workspace_id_not_group_id() {
             workspace.tabs[0].group_id = Some(gid);
             workspace.delete_workspace(w, ctx);
             assert_eq!(workspace.tabs[0].workspace_id, None, "tab falls to ALL");
-            assert_eq!(
-                workspace.tabs[0].group_id,
-                Some(gid),
-                "tab keeps its group"
-            );
+            assert_eq!(workspace.tabs[0].group_id, Some(gid), "tab keeps its group");
             assert_eq!(
                 workspace.tab_groups[&gid].workspace_id, None,
                 "group falls to ALL-level"
@@ -4887,10 +4876,7 @@ fn move_tab_to_workspace_degroups() {
             workspace.move_tab_to_workspace(0, Some(b), ctx);
 
             assert_eq!(workspace.tabs[0].workspace_id, Some(b));
-            assert_eq!(
-                workspace.tabs[0].group_id, None,
-                "moving a tab degroups it"
-            );
+            assert_eq!(workspace.tabs[0].group_id, None, "moving a tab degroups it");
         });
     });
 }
@@ -4934,15 +4920,15 @@ fn move_tab_to_workspace_sidecar_dispatches_degroup_not_assign() {
                 "expected an ALL entry"
             );
             assert!(
-                actions
-                    .iter()
-                    .any(|act| matches!(act, WorkspaceAction::MoveTabToWorkspace(0, Some(w)) if *w == b)),
+                actions.iter().any(
+                    |act| matches!(act, WorkspaceAction::MoveTabToWorkspace(0, Some(w)) if *w == b)
+                ),
                 "expected a destination entry for workspace b"
             );
             assert!(
-                !actions
-                    .iter()
-                    .any(|act| matches!(act, WorkspaceAction::MoveTabToWorkspace(0, Some(w)) if *w == a)),
+                !actions.iter().any(
+                    |act| matches!(act, WorkspaceAction::MoveTabToWorkspace(0, Some(w)) if *w == a)
+                ),
                 "the source workspace must be excluded"
             );
         });
@@ -5003,7 +4989,10 @@ fn grouped_tab_inherits_group_color_by_default() {
             workspace.tabs[0].group_id = Some(gid);
             workspace.tabs[0].selected_color = SelectedTabColor::Unset;
             let expected = workspace.tab_groups[&gid].color.resolve(None);
-            assert_eq!(workspace.effective_tab_color(&workspace.tabs[0].clone()), expected);
+            assert_eq!(
+                workspace.effective_tab_color(&workspace.tabs[0].clone()),
+                expected
+            );
             let _ = ctx;
         });
     });

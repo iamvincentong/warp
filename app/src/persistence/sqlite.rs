@@ -2524,19 +2524,18 @@ fn read_sqlite_data(
 
                 // PASS 2: the map is now complete, so resolve each group's
                 // `workspace_id` self-FK — including forward references.
-                for (snapshot, raw_fk) in
-                    tab_groups_snapshots.iter_mut().zip(raw_workspace_fks.iter())
+                for (snapshot, raw_fk) in tab_groups_snapshots
+                    .iter_mut()
+                    .zip(raw_workspace_fks.iter())
                 {
-                    snapshot.workspace_id = raw_fk
-                        .and_then(|row_id| tab_group_id_by_row_id.get(&row_id).copied());
+                    snapshot.workspace_id =
+                        raw_fk.and_then(|row_id| tab_group_id_by_row_id.get(&row_id).copied());
                 }
 
                 // Convert the stored row id back to an ordinal (index into tab_groups_snapshots).
                 let active_workspace_ordinal: Option<usize> = window
                     .active_tab_group_id
-                    .and_then(|row_id| {
-                        tab_group_row_id_order.iter().position(|r| *r == row_id)
-                    });
+                    .and_then(|row_id| tab_group_row_id_order.iter().position(|r| *r == row_id));
 
                 let saved_tabs: Vec<_> = tabs_for_window
                     .into_iter()

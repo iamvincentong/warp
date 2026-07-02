@@ -961,7 +961,9 @@ fn test_sqlite_drops_too_small_bounds_on_read() {
 
 /// Builds a `WindowSnapshot` with two tab groups and configures the active
 /// workspace ordinal to `active_ordinal`. Used by `active_workspace_ordinal_round_trips`.
-fn window_snapshot_with_two_groups(active_ordinal: Option<usize>) -> (WindowSnapshot, TabGroupId, TabGroupId) {
+fn window_snapshot_with_two_groups(
+    active_ordinal: Option<usize>,
+) -> (WindowSnapshot, TabGroupId, TabGroupId) {
     let group_a = TabGroupId::new();
     let group_b = TabGroupId::new();
     let snapshot = WindowSnapshot {
@@ -1080,8 +1082,7 @@ fn active_workspace_ordinal_round_trips() {
         .app_state;
     assert_eq!(restored_all.windows.len(), 1);
     assert_eq!(
-        restored_all.windows[0].active_workspace_ordinal,
-        None,
+        restored_all.windows[0].active_workspace_ordinal, None,
         "None (ALL view) must survive a save/restore cycle"
     );
 }

@@ -1786,10 +1786,7 @@ fn render_workspace_pills(
         let Some(group) = workspace.tab_groups.get(&id) else {
             continue;
         };
-        let label = group
-            .name
-            .clone()
-            .unwrap_or_else(|| "Untitled".to_string());
+        let label = group.name.clone().unwrap_or_else(|| "Untitled".to_string());
         let accent = group
             .color
             .resolve(None)

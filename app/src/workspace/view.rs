@@ -356,8 +356,8 @@ use crate::tab::{
     color_picker_menu_items, tab_position_id, uses_vertical_tabs, ColorPickerTarget,
     NewSessionMenuItem, PaneNameMenuTarget, SelectedTabColor, TabBarState, TabComponent, TabData,
     TabTelemetryAction, COMPACT_TAB_WIDTH_THRESHOLD, MOVE_GROUP_TO_WORKSPACE_LABEL,
-    MOVE_TO_GROUP_LABEL, TAB_BAR_BORDER_HEIGHT, TAB_INDICATOR_HEIGHT,
-    TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD,
+    MOVE_TO_GROUP_LABEL, TAB_BAR_BORDER_HEIGHT, TAB_INDICATOR_HEIGHT, TAB_PIN_INDICATOR_ICON_SIZE,
+    TAB_PIN_VANISH_THRESHOLD,
 };
 use crate::tab_configs::action_sidecar::SidecarItemKind;
 use crate::tab_configs::remove_confirmation_dialog::{
@@ -3884,11 +3884,8 @@ impl Workspace {
                 if FeatureFlag::GroupedTabs.is_enabled() {
                     // snapshot.tab_groups is in canonical order; capture ids in
                     // that same order so active_workspace_ordinal indexes correctly.
-                    let restored_group_ids: Vec<TabGroupId> = window_snapshot
-                        .tab_groups
-                        .iter()
-                        .map(|s| s.id)
-                        .collect();
+                    let restored_group_ids: Vec<TabGroupId> =
+                        window_snapshot.tab_groups.iter().map(|s| s.id).collect();
                     self.tab_groups = window_snapshot
                         .tab_groups
                         .iter()
@@ -3923,8 +3920,7 @@ impl Workspace {
                         .map(|s| (s.id, s.workspace_id))
                         .collect();
                     for (group_id, workspace_id) in workspace_fks {
-                        let resolved = workspace_id
-                            .filter(|ws| self.tab_groups.contains_key(ws));
+                        let resolved = workspace_id.filter(|ws| self.tab_groups.contains_key(ws));
                         if let Some(group) = self.tab_groups.get_mut(&group_id) {
                             group.workspace_id = resolved;
                         }
@@ -3959,14 +3955,14 @@ impl Workspace {
                             .group_id
                             .filter(|group_id| self.tab_groups.contains_key(group_id));
                         // Same gating for the workspace membership self-FK.
-                        self.tabs[tab_index].workspace_id =
-                            if FeatureFlag::GroupedTabs.is_enabled() {
-                                saved_tab
-                                    .workspace_id
-                                    .filter(|ws| self.tab_groups.contains_key(ws))
-                            } else {
-                                None
-                            };
+                        self.tabs[tab_index].workspace_id = if FeatureFlag::GroupedTabs.is_enabled()
+                        {
+                            saved_tab
+                                .workspace_id
+                                .filter(|ws| self.tab_groups.contains_key(ws))
+                        } else {
+                            None
+                        };
 
                         // Cross-membership invariant repair (spec §6 enforcement
                         // point #6): a tab's group must belong to the tab's
@@ -3974,8 +3970,7 @@ impl Workspace {
                         // the group_id if the restored group's workspace differs.
                         let tab_ws = self.tabs[tab_index].workspace_id;
                         if let Some(gid) = self.tabs[tab_index].group_id {
-                            let group_ws =
-                                self.tab_groups.get(&gid).and_then(|g| g.workspace_id);
+                            let group_ws = self.tab_groups.get(&gid).and_then(|g| g.workspace_id);
                             if group_ws != tab_ws {
                                 self.tabs[tab_index].group_id = None;
                             }
@@ -5237,7 +5232,9 @@ impl Workspace {
         if let Some(group) = tab.group_id.and_then(|gid| self.tab_groups.get(&gid)) {
             let group_color = group.color.resolve(None);
             // Tab's explicit choice wins; else inherit the group's color; else dir default.
-            return tab.selected_color.resolve(group_color.or(tab.default_directory_color));
+            return tab
+                .selected_color
+                .resolve(group_color.or(tab.default_directory_color));
         }
         tab.color()
     }
@@ -7920,11 +7917,9 @@ impl Workspace {
             ColorPickerTarget::Group { group_id },
         );
 
-        let mut menu_items = vec![
-            MenuItemFields::new("Rename")
-                .with_on_select_action(WorkspaceAction::RenameWorkspace(group_id))
-                .into_item(),
-        ];
+        let mut menu_items = vec![MenuItemFields::new("Rename")
+            .with_on_select_action(WorkspaceAction::RenameWorkspace(group_id))
+            .into_item()];
         menu_items.push(MenuItem::Separator);
         menu_items.extend(color_section);
         menu_items.push(MenuItem::Separator);
@@ -10096,9 +10091,7 @@ impl Workspace {
             // workspace list (dispatching `MoveGroupToWorkspace`). Shown only
             // when at least one workspace exists as a destination.
             if self.tab_groups.values().any(|g| g.is_workspace) {
-                items.push(
-                    MenuItemFields::new_submenu(MOVE_GROUP_TO_WORKSPACE_LABEL).into_item(),
-                );
+                items.push(MenuItemFields::new_submenu(MOVE_GROUP_TO_WORKSPACE_LABEL).into_item());
             }
             items
         };
@@ -10251,8 +10244,9 @@ impl Workspace {
             )
         } else if label == MOVE_GROUP_TO_WORKSPACE_LABEL {
             (
-                self.show_tab_group_right_click_menu
-                    .map(|(group_id, _)| self.build_move_group_to_workspace_sidecar_items(group_id)),
+                self.show_tab_group_right_click_menu.map(|(group_id, _)| {
+                    self.build_move_group_to_workspace_sidecar_items(group_id)
+                }),
                 MOVE_GROUP_TO_WORKSPACE_LABEL,
             )
         } else {
@@ -11796,70 +11790,68 @@ impl Workspace {
         // This is a safety net and ensures empty groups are not saved/restored.
         // Build in canonical order (first-member index in tabs) so that the
         // ordinal position and Vec position always agree.
-        let (tab_groups, active_workspace_ordinal) =
-            if FeatureFlag::GroupedTabs.is_enabled() {
-                // A group is persisted if it is referenced by a surviving tab's
-                // `group_id`, is itself a workspace pill, or is referenced via a
-                // `workspace_id` self-FK (from a child group or a tab). The v1
-                // filter only kept `group_id`-referenced groups, which would drop
-                // workspace pills referenced only via `workspace_id`.
-                let mut persisted_group_ids: HashSet<TabGroupId> =
-                    tabs.iter().filter_map(|tab| tab.group_id).collect();
-                persisted_group_ids
-                    .extend(tabs.iter().filter_map(|tab| tab.workspace_id));
-                for (id, group) in self.tab_groups.iter() {
-                    if group.is_workspace {
-                        persisted_group_ids.insert(*id);
-                    }
-                    if let Some(ws) = group.workspace_id {
-                        persisted_group_ids.insert(ws);
-                    }
+        let (tab_groups, active_workspace_ordinal) = if FeatureFlag::GroupedTabs.is_enabled() {
+            // A group is persisted if it is referenced by a surviving tab's
+            // `group_id`, is itself a workspace pill, or is referenced via a
+            // `workspace_id` self-FK (from a child group or a tab). The v1
+            // filter only kept `group_id`-referenced groups, which would drop
+            // workspace pills referenced only via `workspace_id`.
+            let mut persisted_group_ids: HashSet<TabGroupId> =
+                tabs.iter().filter_map(|tab| tab.group_id).collect();
+            persisted_group_ids.extend(tabs.iter().filter_map(|tab| tab.workspace_id));
+            for (id, group) in self.tab_groups.iter() {
+                if group.is_workspace {
+                    persisted_group_ids.insert(*id);
                 }
+                if let Some(ws) = group.workspace_id {
+                    persisted_group_ids.insert(ws);
+                }
+            }
 
-                // Order: workspace pills first (in canonical workspace-axis
-                // order), then any remaining persisted groups in member order.
-                let ordered_workspaces = self.ordered_workspace_ids();
-                let mut ordered_ids: Vec<TabGroupId> = ordered_workspaces
+            // Order: workspace pills first (in canonical workspace-axis
+            // order), then any remaining persisted groups in member order.
+            let ordered_workspaces = self.ordered_workspace_ids();
+            let mut ordered_ids: Vec<TabGroupId> = ordered_workspaces
+                .iter()
+                .copied()
+                .filter(|id| persisted_group_ids.contains(id))
+                .collect();
+            let mut remaining: Vec<TabGroupId> = persisted_group_ids
+                .iter()
+                .copied()
+                .filter(|id| !ordered_ids.contains(id))
+                .collect();
+            remaining.sort_by_key(|gid| {
+                self.tabs
                     .iter()
-                    .copied()
-                    .filter(|id| persisted_group_ids.contains(id))
-                    .collect();
-                let mut remaining: Vec<TabGroupId> = persisted_group_ids
-                    .iter()
-                    .copied()
-                    .filter(|id| !ordered_ids.contains(id))
-                    .collect();
-                remaining.sort_by_key(|gid| {
-                    self.tabs
-                        .iter()
-                        .position(|t| t.group_id == Some(*gid))
-                        .unwrap_or(usize::MAX)
-                });
-                ordered_ids.append(&mut remaining);
+                    .position(|t| t.group_id == Some(*gid))
+                    .unwrap_or(usize::MAX)
+            });
+            ordered_ids.append(&mut remaining);
 
-                let snapshots: Vec<TabGroupSnapshot> = ordered_ids
-                    .iter()
-                    .filter_map(|gid| self.tab_groups.get(gid).map(|g| (gid, g)))
-                    .map(|(gid, group)| TabGroupSnapshot {
-                        id: *gid,
-                        name: group.name.clone(),
-                        color: group.color,
-                        collapsed: group.collapsed,
-                        pinned: FeatureFlag::PinnedTabs.is_enabled() && group.pinned,
-                        is_workspace: group.is_workspace,
-                        workspace_id: group.workspace_id,
-                    })
-                    .collect();
+            let snapshots: Vec<TabGroupSnapshot> = ordered_ids
+                .iter()
+                .filter_map(|gid| self.tab_groups.get(gid).map(|g| (gid, g)))
+                .map(|(gid, group)| TabGroupSnapshot {
+                    id: *gid,
+                    name: group.name.clone(),
+                    color: group.color,
+                    collapsed: group.collapsed,
+                    pinned: FeatureFlag::PinnedTabs.is_enabled() && group.pinned,
+                    is_workspace: group.is_workspace,
+                    workspace_id: group.workspace_id,
+                })
+                .collect();
 
-                // The active-workspace ordinal is an index into the workspace
-                // list, not the full snapshot vec.
-                let ordinal = self.active_workspace_id.and_then(|active| {
-                    ordered_workspaces.iter().position(|id| *id == active)
-                });
-                (snapshots, ordinal)
-            } else {
-                (Vec::new(), None)
-            };
+            // The active-workspace ordinal is an index into the workspace
+            // list, not the full snapshot vec.
+            let ordinal = self
+                .active_workspace_id
+                .and_then(|active| ordered_workspaces.iter().position(|id| *id == active));
+            (snapshots, ordinal)
+        } else {
+            (Vec::new(), None)
+        };
 
         let resizable_data = ResizableData::handle(app);
         let modal_sizes = resizable_data.as_ref(app).get_all_handles(window_id);
@@ -24223,12 +24215,8 @@ impl TypedActionView for Workspace {
                 self.toggle_workspace_pill_context_menu(*id, Vector2F::zero(), ctx)
             }
             DeleteWorkspace(id) => self.delete_workspace(*id, ctx),
-            MoveTabToWorkspace(tab_index, ws) => {
-                self.move_tab_to_workspace(*tab_index, *ws, ctx)
-            }
-            MoveGroupToWorkspace(group_id, ws) => {
-                self.move_group_to_workspace(*group_id, *ws, ctx)
-            }
+            MoveTabToWorkspace(tab_index, ws) => self.move_tab_to_workspace(*tab_index, *ws, ctx),
+            MoveGroupToWorkspace(group_id, ws) => self.move_group_to_workspace(*group_id, *ws, ctx),
             ToggleWorkspacePillContextMenu { group_id, position } => {
                 self.toggle_workspace_pill_context_menu(*group_id, *position, ctx)
             }
