@@ -843,6 +843,24 @@ struct SaveAppStateNodeTraversal<'a> {
 // Does so in a transaction so we're never in a partial state.
 fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<()> {
     conn.transaction::<(), Error, _>(|conn| {
+        // Break reference cycles into `tab_groups` before the wipe below.
+        // With `PRAGMA foreign_keys = ON`, deleting `tab_groups` while another
+        // row still points at it fails with a FOREIGN KEY constraint error,
+        // rolling back the entire save. Two edges reach `tab_groups`:
+        //   * `windows.active_tab_group_id -> tab_groups(id)` — and `windows`
+        //     is deleted *after* `tab_groups`, so the reference is still live
+        //     when the groups are removed.
+        //   * `tab_groups.workspace_id -> tab_groups(id)` — a self-FK, so a
+        //     parent group may still be referenced by a child row while the
+        //     single bulk `DELETE FROM tab_groups` is mid-flight.
+        // NULL both columns first so every subsequent delete is unreferenced.
+        diesel::update(schema::windows::dsl::windows)
+            .set(schema::windows::columns::active_tab_group_id.eq(None::<i32>))
+            .execute(conn)?;
+        diesel::update(schema::tab_groups::dsl::tab_groups)
+            .set(schema::tab_groups::columns::workspace_id.eq(None::<i32>))
+            .execute(conn)?;
+
         // Remove old app state
         diesel::delete(schema::app::dsl::app).execute(conn)?;
         diesel::delete(schema::terminal_panes::dsl::terminal_panes).execute(conn)?;

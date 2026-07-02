@@ -1207,3 +1207,136 @@ fn workspace_nesting_round_trips_with_self_fk() {
     assert_eq!(t.workspace_id, Some(w.id), "tab workspace_id resolved");
     assert_eq!(t.group_id, Some(g.id), "tab group_id resolved");
 }
+
+/// Regression: saving app state a SECOND time into a DB that already holds a
+/// non-NULL `windows.active_tab_group_id` (and a `tab_groups.workspace_id`
+/// self-FK) must not fail. `save_app_state` wipes the DB delete-then-insert,
+/// but deletes `tab_groups` BEFORE `windows`; with `PRAGMA foreign_keys = ON`,
+/// deleting a `tab_groups` row still referenced by `windows.active_tab_group_id`
+/// raises `FOREIGN KEY constraint failed` and rolls back the whole save. The
+/// live app hit this on every window move/resize/focus once a workspace existed,
+/// so persistence silently stopped after the first workspace was created.
+///
+/// The single-save tests above never exercise this: they start from an empty DB,
+/// where the wipe deletes nothing. Only a save-over-existing-state triggers it.
+#[test]
+fn save_app_state_twice_with_active_workspace_does_not_violate_fk() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let database_path = tempdir.path().join("warp.sqlite");
+    let mut conn = setup_database(&database_path).expect("database should initialize");
+
+    // Two nested groups: W is a workspace, G points at W via the self-FK, and
+    // the window's active_workspace_ordinal selects G (ordinal 1) so that
+    // `windows.active_tab_group_id` is persisted non-NULL — the load-bearing
+    // reference for the delete-order bug.
+    let w_id = TabGroupId::new();
+    let g_id = TabGroupId::new();
+    let build_state = || {
+        let snapshot = WindowSnapshot {
+            tabs: vec![TabSnapshot {
+                custom_title: None,
+                root: PaneNodeSnapshot::Leaf(LeafSnapshot {
+                    is_focused: true,
+                    custom_vertical_tabs_title: None,
+                    contents: LeafContents::Terminal(TerminalPaneSnapshot {
+                        uuid: vec![7],
+                        cwd: Some("/tmp/ws".to_string()),
+                        shell_launch_data: Some(ShellLaunchData::Executable {
+                            executable_path: PathBuf::from("/bin/zsh"),
+                            shell_type: crate::terminal::shell::ShellType::Zsh,
+                        }),
+                        is_active: true,
+                        is_read_only: false,
+                        input_config: None,
+                        llm_model_override: None,
+                        active_profile_id: None,
+                        conversation_ids_to_restore: vec![],
+                        active_conversation_id: None,
+                    }),
+                }),
+                default_directory_color: None,
+                selected_color: SelectedTabColor::default(),
+                left_panel: None,
+                right_panel: None,
+                group_id: Some(g_id),
+                workspace_id: Some(w_id),
+                pinned: false,
+            }],
+            active_tab_index: 0,
+            bounds: None,
+            fullscreen_state: Default::default(),
+            quake_mode: false,
+            universal_search_width: None,
+            warp_ai_width: None,
+            voltron_width: None,
+            warp_drive_index_width: None,
+            left_panel_open: false,
+            vertical_tabs_panel_open: false,
+            left_panel_width: None,
+            right_panel_width: None,
+            agent_management_filters: None,
+            tab_groups: vec![
+                TabGroupSnapshot {
+                    id: w_id,
+                    name: Some("W".to_string()),
+                    color: SelectedTabColor::default(),
+                    collapsed: false,
+                    pinned: false,
+                    is_workspace: true,
+                    workspace_id: None,
+                },
+                TabGroupSnapshot {
+                    id: g_id,
+                    name: Some("G".to_string()),
+                    color: SelectedTabColor::default(),
+                    collapsed: false,
+                    pinned: false,
+                    is_workspace: false,
+                    workspace_id: Some(w_id),
+                },
+            ],
+            // Ordinal 1 == G, so windows.active_tab_group_id persists non-NULL.
+            active_workspace_ordinal: Some(1),
+        };
+        AppState {
+            windows: vec![snapshot],
+            active_window_index: Some(0),
+            block_lists: Default::default(),
+            running_mcp_servers: Default::default(),
+        }
+    };
+
+    // First save populates active_tab_group_id + the workspace self-FK.
+    save_app_state(&mut conn, &build_state()).expect("first save should succeed");
+
+    // Second save must wipe the referenced rows without tripping the FK.
+    // Before the fix, this returned `FOREIGN KEY constraint failed`.
+    save_app_state(&mut conn, &build_state())
+        .expect("second save over existing workspace state must not violate FK");
+
+    // State still round-trips after the re-save.
+    let restored = read_sqlite_data(&mut conn, None)
+        .expect("app state should load after re-save")
+        .app_state;
+    assert_eq!(restored.windows.len(), 1);
+    assert_eq!(
+        restored.windows[0].active_workspace_ordinal,
+        Some(1),
+        "active workspace ordinal must survive the second save"
+    );
+    let w = restored.windows[0]
+        .tab_groups
+        .iter()
+        .find(|g| g.is_workspace)
+        .expect("workspace W should restore");
+    let g = restored.windows[0]
+        .tab_groups
+        .iter()
+        .find(|g| !g.is_workspace)
+        .expect("group G should restore");
+    assert_eq!(
+        g.workspace_id,
+        Some(w.id),
+        "self-FK must still resolve after the second save"
+    );
+}
