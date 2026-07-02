@@ -20179,7 +20179,9 @@ impl Workspace {
                     row.add_child(self.render_tab_hover_indicator(appearance));
                 }
                 let tab = &self.tabs[idx];
-                let effective_color = tab.color();
+                // Grouped members inherit their group's color unless they set an
+                // explicit override (see `effective_tab_color`).
+                let effective_color = self.effective_tab_color(tab);
                 // Highlight the member when a drag is hovering directly over it.
                 let is_drag_target = self.hovered_tab_index == Some(TabBarHoverIndex::OverTab(idx));
                 let member = TabComponent::new(
@@ -20614,7 +20616,9 @@ impl Workspace {
             // outer `SavePosition`, `Draggable`, and `DropTarget` wrappers
             // so the chip overlay doesn't pollute the target window's
             // position cache (see `TabComponent::for_drag_ghost`).
-            let effective_color = tab.color();
+            // Use the group-inheriting color so a grouped tab's drag ghost
+            // matches how it renders in the bar (see `effective_tab_color`).
+            let effective_color = self.effective_tab_color(tab);
             TabComponent::new(
                 tab_index,
                 tab_bar_state,
