@@ -504,6 +504,44 @@ git commit -m "feat(workspaces-v2): move-tab-to-workspace (degroups) and move-gr
 
 ---
 
+## Task 5b: Wire the move-to-workspace menus (deferred from T5)
+
+T5 landed the move *logic* (`move_tab_to_workspace`, `move_group_to_workspace`) + the `WorkspaceAction` variants + dispatch. This task wires the UI triggers. **Discovery from T5:** v1's "Move to workspace" label is actually the old move-to-**group** sidecar relabeled (`tab.rs:64` `MOVE_TO_GROUP_LABEL = "Move to workspace"`), backed by single-purpose sidecar infra (`MOVE_TO_GROUP_SIDECAR_*`, label-keyed hover at `view.rs:~10126`). It moves tabs into `tab_groups` via the old assign path — the v1 conflation. This task untangles it.
+
+**Files:**
+- Modify: `app/src/workspace/view.rs` — generalize the move-destination sidecar to be label-driven (serve a workspace list and a group list)
+- Modify: `app/src/workspace/view/vertical_tabs.rs` — group kebab "Move group to workspace" item
+- Modify: `app/src/tab.rs` — the tab "Move to workspace" submenu now lists WORKSPACES and dispatches `MoveTabToWorkspace` (degroups), separate from any "Move to group" submenu
+
+**Interfaces:**
+- Consumes (from T5): `WorkspaceAction::MoveTabToWorkspace(usize, Option<TabGroupId>)`, `MoveGroupToWorkspace(TabGroupId, Option<TabGroupId>)`; the two `move_*` methods.
+
+- [ ] **Step 1: Generalize the sidecar to be label-driven**
+
+Read `view.rs:~10095-10210` (the `MOVE_TO_GROUP_LABEL`-keyed sidecar hover/render). Generalize so the sidecar can be opened for more than one parent label, each populating a different item list. Keep the existing "move to group" behavior intact; add a "move to workspace" parent that lists `ordered_workspace_ids()` (the workspaces) plus an `ALL` entry, each dispatching `MoveTabToWorkspace(tab_index, Some(ws)|None)`.
+
+- [ ] **Step 2: Tab menu — "Move to workspace" lists workspaces, degroups**
+
+In `tab.rs` (the tab right-click menu builder, ~596), ensure the "Move to workspace" submenu parent lists workspaces (`is_workspace` groups), dispatching `MoveTabToWorkspace`. If a separate "Move to group" submenu is also wanted, it lists non-workspace groups dispatching the group-assign path — but the workspace move must call `MoveTabToWorkspace` (which degroups), NOT `assign_tab_to_group`.
+
+- [ ] **Step 3: Group kebab — "Move group to workspace"**
+
+In `vertical_tabs.rs`, the accordion group header kebab menu: add a "Move group to workspace" item opening the (now label-driven) sidecar with the workspace list, dispatching `MoveGroupToWorkspace(group_id, Some(ws)|None)`.
+
+- [ ] **Step 4: Build + manual smoke**
+
+`cargo build -p warp`, then `./script/run --features vertical_tabs --features grouped_tabs`: right-click a tab → Move to workspace → pick one → tab degroups and appears in that workspace. Right-click a group header → Move group to workspace → whole group relocates.
+
+- [ ] **Step 5: Commit**
+```bash
+git add app/src/workspace/view.rs app/src/workspace/view/vertical_tabs.rs app/src/tab.rs
+git commit -m "feat(workspaces-v2): wire move-to-workspace menus (tab degroups, group relocates) via label-driven sidecar"
+```
+
+> Reuse the generalized sidecar — do NOT build a parallel menu system (warp-ui-guidelines). If the sidecar can't be cleanly generalized, escalate before building a second one.
+
+---
+
 ## Task 6: Re-sign the drag guard for cross-workspace `group_id` changes
 
 **Files:**
