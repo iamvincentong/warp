@@ -7216,7 +7216,7 @@ impl Workspace {
         self.tabs
             .iter()
             .enumerate()
-            .filter(|(_, t)| active.map_or(true, |id| t.workspace_id == Some(id)))
+            .filter(|(_, t)| active.is_none_or(|id| t.workspace_id == Some(id)))
             .map(|(i, _)| i)
             .collect()
     }
