@@ -7691,7 +7691,6 @@ impl Workspace {
     /// contains ALL). Order is derived from tab position, so this relocates the
     /// workspace's unpinned tab block. Pinned members stay in the pinned prefix.
     /// No-op when already at the target. Preserves the active tab; saves state.
-    #[allow(dead_code)] // wired to drag-reorder actions in a follow-up task
     fn move_workspace_to_pill_index(
         &mut self,
         workspace_id: TabGroupId,
@@ -7776,6 +7775,51 @@ impl Workspace {
 
         ctx.dispatch_global_action("workspace:save_app", ());
         ctx.notify();
+    }
+
+    /// Resolve the cursor to a workspace-only pill index and reorder the dragged
+    /// workspace there. ALL is guarded structurally: only workspace pill rects
+    /// are hit-tested, so the cursor can never resolve before the first
+    /// workspace. `position` is unused for the index math (kept for symmetry
+    /// with `on_group_drag` and future ghost rendering).
+    fn on_workspace_pill_drag(
+        &mut self,
+        dragged: TabGroupId,
+        _position: RectF,
+        cursor_position: Vector2F,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !FeatureFlag::GroupedTabs.is_enabled() {
+            return;
+        }
+        let ordered = self.ordered_workspace_ids();
+        if ordered.len() < 2 {
+            return;
+        }
+        // Target = the workspace whose pill rect contains the cursor's x, using
+        // the pill midpoint as the before/after swap threshold. Fall back to no
+        // change when the cursor is over no workspace pill.
+        let cursor_x = cursor_position.x();
+        let mut target: Option<usize> = None;
+        for (idx, wid) in ordered.iter().enumerate() {
+            let id = vertical_tabs::workspace_pill_position_id(*wid);
+            if let Some(rect) = ctx.element_position_by_id(id) {
+                if cursor_x >= rect.min_x() && cursor_x <= rect.max_x() {
+                    // Past the midpoint counts as the slot AFTER this pill.
+                    target = Some(if cursor_x > (rect.min_x() + rect.max_x()) / 2.0 {
+                        idx + 1
+                    } else {
+                        idx
+                    });
+                    break;
+                }
+            }
+        }
+        let Some(target) = target else {
+            return;
+        };
+        let target = target.min(ordered.len() - 1);
+        self.move_workspace_to_pill_index(dragged, target, ctx);
     }
 
     /// Flips `tab_index`'s group membership. Callers are responsible for
@@ -24970,6 +25014,22 @@ impl TypedActionView for Workspace {
                 self.on_group_drag(*group_id, *position, *cursor_position, ctx);
             }
             DropGroup => {
+                send_telemetry_from_ctx!(TelemetryEvent::DragAndDropTabGroup, ctx);
+                ctx.notify();
+            }
+            StartWorkspacePillDrag(_group_id) => {
+                // Nothing to do on start; the reorder happens on drag. Notify so
+                // any drag-affordance repaint occurs.
+                ctx.notify();
+            }
+            DragWorkspacePill {
+                group_id,
+                position,
+                cursor_position,
+            } => {
+                self.on_workspace_pill_drag(*group_id, *position, *cursor_position, ctx);
+            }
+            DropWorkspacePill => {
                 send_telemetry_from_ctx!(TelemetryEvent::DragAndDropTabGroup, ctx);
                 ctx.notify();
             }

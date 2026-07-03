@@ -142,6 +142,12 @@ pub(crate) fn vtab_group_position_id(group_id: TabGroupId) -> String {
     format!("vertical_tabs:group:{group_id:?}")
 }
 
+/// Save-position id for a workspace PILL (distinct from the group block id, so
+/// pill-drag hit-testing reads the pill rect, not the group container).
+pub(crate) fn workspace_pill_position_id(group_id: TabGroupId) -> String {
+    format!("workspace_pill_{}", group_id.0)
+}
+
 /// Save-position id for a horizontal tab group's container rect, used for
 /// drop hit-testing and as the collapsed-group fallback in horizontal-axis
 /// drag math.
