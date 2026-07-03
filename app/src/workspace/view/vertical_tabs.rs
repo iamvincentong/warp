@@ -1262,6 +1262,12 @@ const CONTROL_BAR_BUTTON_RADIUS: Radius = Radius::Pixels(4.);
 /// Fixed editing width for a workspace pill's inline rename editor. Buffer
 /// elements panic on an infinite width constraint, so the editor must be bounded.
 const WORKSPACE_PILL_RENAME_WIDTH: f32 = 100.;
+/// Background opacity (0–100) for a workspace pill tinted with its color. The
+/// color renders on both active and inactive pills so it reads as a persistent
+/// workspace marker; the active pill is stronger so the selected state still
+/// stands out. On the same `Opacity` scale as the tab-color tints in `tab.rs`.
+const WORKSPACE_PILL_ACTIVE_COLOR_OPACITY: Opacity = 55;
+const WORKSPACE_PILL_INACTIVE_COLOR_OPACITY: Opacity = 28;
 const SPLIT_BUTTON_HEIGHT: f32 = SEARCH_BAR_HEIGHT;
 pub(super) const VERTICAL_TABS_ADD_TAB_POSITION_ID: &str = "vertical_tabs_add_tab_button";
 pub(super) const VERTICAL_TABS_SETTINGS_BUTTON_POSITION_ID: &str = "vertical_tabs_settings_button";
@@ -1710,14 +1716,23 @@ fn render_workspace_pill(
             .with_color(text_color.into())
             .finish();
 
-        let background = if active {
-            accent
-                .map(|c| ThemeFill::Solid(ColorU::new(c.r, c.g, c.b, 56)))
-                .unwrap_or_else(|| internal_colors::fg_overlay_3(theme))
-        } else if hover_state.is_hovered() {
-            internal_colors::fg_overlay_2(theme)
-        } else {
-            ThemeFill::Solid(ColorU::transparent_black())
+        // A colored workspace shows its tint whether or not the pill is active,
+        // so the color is a persistent at-a-glance marker (the active pill just
+        // gets a stronger tint to keep the selected state distinct). Pills with
+        // no color keep the original neutral chrome: active → overlay_3,
+        // hover → overlay_2, else transparent.
+        let background = match accent {
+            Some(c) => {
+                let opacity = if active {
+                    WORKSPACE_PILL_ACTIVE_COLOR_OPACITY
+                } else {
+                    WORKSPACE_PILL_INACTIVE_COLOR_OPACITY
+                };
+                ThemeFill::Solid(coloru_with_opacity(c, opacity))
+            }
+            None if active => internal_colors::fg_overlay_3(theme),
+            None if hover_state.is_hovered() => internal_colors::fg_overlay_2(theme),
+            None => ThemeFill::Solid(ColorU::transparent_black()),
         };
 
         Container::new(text)
