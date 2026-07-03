@@ -20,7 +20,7 @@ use warp_core::ui::Icon as WarpIcon;
 use warpui::elements::{
     resizable_state_handle, Border, ChildAnchor, Clipped, ClippedScrollStateHandle,
     ClippedScrollable, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
-    DispatchEventResult, DragAxis, DragBarSide, Draggable, DropShadow, DropTarget, Element, Empty,
+    DispatchEventResult, DragAxis, DragBarSide, Draggable, DraggableState, DropShadow, DropTarget, Element, Empty,
     EventHandler, Expanded, Fill as ElementFill, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
     MouseStateHandle, OffsetPositioning, Padding, ParentAnchor, ParentElement, ParentOffsetBounds,
     PositionedElementAnchor, PositionedElementOffsetBounds, Radius, Resizable,
@@ -1692,6 +1692,8 @@ fn render_workspace_pill(
     // `on_click` requires the mouse-down and mouse-up to share one state, and
     // those events straddle a re-render.
     mouse_state: MouseStateHandle,
+    // Some(state) for workspace pills (enables drag-reorder); None for ALL/+.
+    drag_state: Option<DraggableState>,
     appearance: &Appearance,
     app: &AppContext,
 ) -> Box<dyn Element> {
@@ -1716,7 +1718,7 @@ fn render_workspace_pill(
         .finish();
     }
 
-    Hoverable::new(mouse_state, move |hover_state| {
+    let pill: Box<dyn Element> = Hoverable::new(mouse_state, move |hover_state| {
         let text_color = if active { main_text } else { sub_text };
         let text = Text::new_inline(label.clone(), appearance.ui_font_family(), 12.)
             .with_color(text_color.into())
@@ -1759,7 +1761,34 @@ fn render_workspace_pill(
         }
     })
     .with_cursor(Cursor::PointingHand)
-    .finish()
+    .finish();
+
+    match (drag_state, context_menu_group_id) {
+        (Some(state), Some(group_id)) => {
+            let drag_state_for_drag = state.clone();
+            let draggable = Draggable::new(state, pill)
+                .on_drag_start(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(WorkspaceAction::StartWorkspacePillDrag(group_id));
+                })
+                .on_drag(move |ctx, _, rect, _| {
+                    let cursor_position = drag_state_for_drag
+                        .dragging_mouse_position()
+                        .unwrap_or_else(|| rect.center());
+                    ctx.dispatch_typed_action(WorkspaceAction::DragWorkspacePill {
+                        group_id,
+                        position: rect,
+                        cursor_position,
+                    });
+                })
+                .on_drop(move |ctx, _, _, _| {
+                    ctx.dispatch_typed_action(WorkspaceAction::DropWorkspacePill);
+                })
+                .with_drag_axis(DragAxis::HorizontalOnly)
+                .finish();
+            SavePosition::new(draggable, &workspace_pill_position_id(group_id)).finish()
+        }
+        _ => pill,
+    }
 }
 
 /// The workspace switcher strip: `ALL` pill, one pill per workspace (in canonical
@@ -1798,6 +1827,7 @@ fn render_workspace_pills(
         None,
         None,
         pill_mouse_state(None),
+        None, // not draggable
         appearance,
         app,
     ));
@@ -1818,6 +1848,10 @@ fn render_workspace_pills(
             .current_workspace_state
             .is_tab_group_being_renamed(id)
             .then(|| workspace.tab_group_rename_editor.clone());
+        let drag_state = workspace
+            .tab_groups
+            .get(&id)
+            .map(|g| g.draggable_state.clone());
         row = row.with_child(render_workspace_pill(
             label,
             active_id == Some(id),
@@ -1828,6 +1862,7 @@ fn render_workspace_pills(
             Some(id),
             rename_editor,
             pill_mouse_state(Some(id)),
+            drag_state, // Some(...) => draggable
             appearance,
             app,
         ));
@@ -1842,6 +1877,7 @@ fn render_workspace_pills(
         None,
         None,
         workspace.workspace_add_pill_mouse_state.clone(),
+        None, // not draggable
         appearance,
         app,
     ));
