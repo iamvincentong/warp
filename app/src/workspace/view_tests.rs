@@ -5311,3 +5311,42 @@ fn move_workspace_does_not_cross_pinned_prefix() {
         });
     });
 }
+
+#[test]
+fn move_workspace_order_is_pure_function_of_tab_vec() {
+    // Persistence saves tabs in Vec order and restores by id.asc(), so pill
+    // order (derived from first-member position) round-trips iff it is fully
+    // determined by the tab Vec order. Assert that: reorder, then rebuild the
+    // order purely from the tab Vec and confirm it matches ordered_workspace_ids.
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let ids = make_workspaces_with_one_tab_each(workspace, ctx, 3);
+            workspace.move_workspace_to_pill_index(ids[2], 0, ctx); // [C,A,B]
+
+            // Recompute order from the tab Vec the way persistence would after a
+            // Vec-order-preserving round-trip.
+            let mut recomputed: Vec<TabGroupId> = workspace
+                .tab_groups
+                .iter()
+                .filter(|(_, g)| g.is_workspace)
+                .map(|(id, _)| *id)
+                .collect();
+            recomputed.sort_by_key(|wid| {
+                workspace
+                    .tabs
+                    .iter()
+                    .position(|t| t.workspace_id == Some(*wid))
+                    .unwrap_or(usize::MAX)
+            });
+            assert_eq!(
+                recomputed,
+                workspace.ordered_workspace_ids(),
+                "derived order is fully determined by tab Vec order (round-trip safe)"
+            );
+            assert_eq!(recomputed, vec![ids[2], ids[0], ids[1]]);
+        });
+    });
+}
