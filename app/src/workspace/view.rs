@@ -7681,6 +7681,98 @@ impl Workspace {
         ctx.notify();
     }
 
+    /// Reorder the workspace `workspace_id` so it lands at workspace-only index
+    /// `target_index` (0-based over `ordered_workspace_ids()`, which never
+    /// contains ALL). Order is derived from tab position, so this relocates the
+    /// workspace's unpinned tab block. Pinned members stay in the pinned prefix.
+    /// No-op when already at the target. Preserves the active tab; saves state.
+    #[allow(dead_code)] // wired to drag-reorder actions in a follow-up task
+    fn move_workspace_to_pill_index(
+        &mut self,
+        workspace_id: TabGroupId,
+        target_index: usize,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let ordered = self.ordered_workspace_ids();
+        let Some(from) = ordered.iter().position(|w| *w == workspace_id) else {
+            return;
+        };
+        let to = target_index.min(ordered.len().saturating_sub(1));
+        if from == to {
+            return;
+        }
+
+        // Destination absolute index, in PRE-DRAIN coordinates.
+        // Upward: land immediately before the destination workspace's first tab.
+        // Downward: land immediately after the destination workspace's last tab.
+        let dest_ws = ordered[to];
+        let dest_abs = if to < from {
+            // first member index of dest_ws
+            self.tabs
+                .iter()
+                .position(|t| t.workspace_id == Some(dest_ws))
+                .unwrap_or(self.tabs.len())
+        } else {
+            // one-past the last member index of dest_ws
+            self.tabs
+                .iter()
+                .rposition(|t| t.workspace_id == Some(dest_ws))
+                .map(|i| i + 1)
+                .unwrap_or(self.tabs.len())
+        };
+
+        // Indices of the moved workspace's UNPINNED tabs (pinned members stay).
+        let drained_idxs: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.workspace_id == Some(workspace_id) && !self.is_tab_effectively_pinned(t)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if drained_idxs.is_empty() {
+            return;
+        }
+
+        // Convert dest_abs to a post-drain index: subtract the drained tabs
+        // positioned strictly before it (NOT the whole block — the block may be
+        // interleaved with tabs that sit after the destination).
+        let before = drained_idxs.iter().filter(|&&i| i < dest_abs).count();
+        let mut insert_at = dest_abs - before;
+
+        let active_pane_group_id = self
+            .tabs
+            .get(self.active_tab_index)
+            .map(|tab| tab.pane_group.id());
+
+        // Remove the drained tabs (descending so earlier indices stay valid),
+        // collecting them back into ascending order for a contiguous splice.
+        let mut block: Vec<TabData> = Vec::with_capacity(drained_idxs.len());
+        for &i in drained_idxs.iter().rev() {
+            block.push(self.tabs.remove(i));
+        }
+        block.reverse();
+
+        // Never splice into the pinned prefix.
+        insert_at = self.clamp_to_unpinned_region(&self.tabs, insert_at);
+        insert_at = insert_at.min(self.tabs.len());
+        self.tabs.splice(insert_at..insert_at, block);
+
+        if let Some(active_id) = active_pane_group_id {
+            if let Some(new_idx) = self
+                .tabs
+                .iter()
+                .position(|tab| tab.pane_group.id() == active_id)
+            {
+                self.active_tab_index = new_idx;
+            }
+        }
+
+        ctx.dispatch_global_action("workspace:save_app", ());
+        ctx.notify();
+    }
+
     /// Flips `tab_index`'s group membership. Callers are responsible for
     /// positioning the tab so groups remain contiguous; this method only
     /// mutates `group_id` and prunes the old group when empty.

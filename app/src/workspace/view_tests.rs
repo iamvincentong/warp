@@ -5110,3 +5110,125 @@ fn grouped_tab_explicit_color_overrides_group() {
         });
     });
 }
+
+// ── Workspace pill drag-reorder: move_workspace_to_pill_index ───────────────
+
+/// Builds `count` workspaces each owning one fresh terminal tab, in creation
+/// order (so tabs are contiguous and ordered_workspace_ids == creation order).
+/// Returns the workspace ids in that order.
+#[cfg(test)]
+fn make_workspaces_with_one_tab_each(
+    workspace: &mut Workspace,
+    ctx: &mut ViewContext<Workspace>,
+    count: usize,
+) -> Vec<TabGroupId> {
+    let mut ids = Vec::new();
+    for _ in 0..count {
+        let w = workspace.new_workspace(ctx);
+        workspace.set_active_workspace_id(Some(w), ctx);
+        workspace.add_terminal_tab(false, ctx);
+        ids.push(w);
+    }
+    workspace.set_active_workspace_id(None, ctx);
+    ids
+}
+
+#[test]
+fn move_workspace_upward_reorders_to_front() {
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let ids = make_workspaces_with_one_tab_each(workspace, ctx, 3); // [A,B,C]
+            // Move C (index 2) to index 0.
+            workspace.move_workspace_to_pill_index(ids[2], 0, ctx);
+            assert_eq!(
+                workspace.ordered_workspace_ids(),
+                vec![ids[2], ids[0], ids[1]],
+                "C moves to front: [C, A, B]"
+            );
+        });
+    });
+}
+
+#[test]
+fn move_workspace_downward_to_middle_is_not_a_noop() {
+    // Regression: naive "splice before destination's post-drain first tab"
+    // made this a no-op / off-by-one. Downward moves must land AFTER the
+    // destination workspace.
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let ids = make_workspaces_with_one_tab_each(workspace, ctx, 3); // [A,B,C]
+            // Move A (index 0) to index 1 (B's slot).
+            workspace.move_workspace_to_pill_index(ids[0], 1, ctx);
+            assert_eq!(
+                workspace.ordered_workspace_ids(),
+                vec![ids[1], ids[0], ids[2]],
+                "A moves after B: [B, A, C]"
+            );
+        });
+    });
+}
+
+#[test]
+fn move_workspace_noop_when_already_at_target() {
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let ids = make_workspaces_with_one_tab_each(workspace, ctx, 3);
+            let before: Vec<_> = workspace.tabs.iter().map(|t| t.pane_group.id()).collect();
+            workspace.move_workspace_to_pill_index(ids[1], 1, ctx); // B -> its own slot
+            let after: Vec<_> = workspace.tabs.iter().map(|t| t.pane_group.id()).collect();
+            assert_eq!(before, after, "moving to current index changes nothing");
+            assert_eq!(workspace.ordered_workspace_ids(), ids);
+        });
+    });
+}
+
+#[test]
+fn move_workspace_interleaved_block_tab_after_destination() {
+    // Regression for the per-tab-count offset: a workspace whose block has a
+    // tab AFTER the destination must not over-subtract (full block_size would
+    // yield a no-op). tabs laid out [A, C, A, B]; move A to C's slot -> [C,A,B].
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // Create three workspaces A,B,C each with one tab: tabs == [A,B,C].
+            let ids = make_workspaces_with_one_tab_each(workspace, ctx, 3);
+            let (a, b, c) = (ids[0], ids[1], ids[2]);
+            // Add a SECOND tab to A and physically place it at the end: layout
+            // becomes [A, B, C, A]. Then move B/C so we get the interleaving
+            // [A, C, A, B] required by the regression.
+            workspace.set_active_workspace_id(Some(a), ctx);
+            workspace.add_terminal_tab(false, ctx); // A gets a 2nd tab (contiguous for now)
+            workspace.set_active_workspace_id(None, ctx);
+            // Force the exact interleaved layout [A, C, A, B, B] by rewriting
+            // workspace_id positions directly (test-only surgical setup).
+            // tabs currently: index->workspace: rebuild to [a, c, a, b, b].
+            // (5 tabs: the mock_workspace initial unowned tab + 3 from
+            //  make_workspaces_with_one_tab_each + A's 2nd tab.)
+            let want = [a, c, a, b, b];
+            assert_eq!(workspace.tabs.len(), 5, "initial + A,B,C one each + A second = 5");
+            for (i, w) in want.iter().enumerate() {
+                workspace.tabs[i].workspace_id = Some(*w);
+            }
+            // Sanity: ordered is [A, C, B] (first-member positions 0,1,3).
+            assert_eq!(workspace.ordered_workspace_ids(), vec![a, c, b]);
+            // Move A to index 1 (C's slot). Expect [C, A, B].
+            workspace.move_workspace_to_pill_index(a, 1, ctx);
+            assert_eq!(
+                workspace.ordered_workspace_ids(),
+                vec![c, a, b],
+                "interleaved downward move lands A after C: [C, A, B]"
+            );
+        });
+    });
+}
