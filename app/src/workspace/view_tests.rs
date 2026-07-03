@@ -4702,6 +4702,95 @@ fn assign_to_group_adopts_group_workspace() {
     });
 }
 
+// Helper: indices of a group's members, in order. Used by the contiguity
+// regressions below to assert the run has no gap.
+fn member_indices_of(workspace: &Workspace, group_id: TabGroupId) -> Vec<usize> {
+    workspace
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.group_id == Some(group_id))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+// Regression (Bug 1 — "drag out becomes a double group with the same name"):
+// joining a tab to a group whose existing members are NOT adjacent to it must
+// pull the tab flush against the run, leaving the members contiguous. A
+// non-contiguous run renders as two blocks sharing the group's name because the
+// vertical panel builds a block from each consecutive run of the same group_id.
+#[test]
+fn assign_to_group_keeps_members_contiguous_across_a_gap() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // Four tabs: [0][1][2][3].
+            workspace.add_terminal_tab(false, ctx);
+            workspace.add_terminal_tab(false, ctx);
+            workspace.add_terminal_tab(false, ctx);
+            assert_eq!(workspace.tab_count(), 4);
+
+            let group = TabGroup::new();
+            let gid = group.id;
+            workspace.tab_groups.insert(gid, group);
+
+            // Group tab 0. Then join tab 2 — index 1 (ungrouped) sits between
+            // them, so a naive membership flip leaves members at {0, 2}: a gap.
+            workspace.assign_tab_to_group(0, Some(gid), ctx);
+            workspace.assign_tab_to_group(2, Some(gid), ctx);
+
+            let members = member_indices_of(workspace, gid);
+            assert_eq!(members.len(), 2, "both tabs belong to the group");
+            assert_eq!(
+                members[1] - members[0],
+                1,
+                "group members must be contiguous (no foreign tab between them), \
+                 otherwise the group renders as two same-named blocks"
+            );
+        });
+    });
+}
+
+// Regression (Bug 2 — "only the next tab can join, not the previous"): a tab
+// that sits immediately BEFORE the group's run must be able to join and end up
+// inside the run, symmetric with joining from after. Before the fix, joining
+// from before left the tab one slot outside the rendered block.
+#[test]
+fn assign_to_group_joins_from_before_the_run() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // Three tabs: [0][1][2].
+            workspace.add_terminal_tab(false, ctx);
+            workspace.add_terminal_tab(false, ctx);
+            assert_eq!(workspace.tab_count(), 3);
+
+            let group = TabGroup::new();
+            let gid = group.id;
+            workspace.tab_groups.insert(gid, group);
+
+            // Group tab 2, then join tab 0 (the "previous" tab, two slots before
+            // the run). It must end up adjacent to tab 2's run, not stranded.
+            workspace.assign_tab_to_group(2, Some(gid), ctx);
+            workspace.assign_tab_to_group(0, Some(gid), ctx);
+
+            let members = member_indices_of(workspace, gid);
+            assert_eq!(members.len(), 2, "the previous tab joined the group");
+            assert_eq!(
+                members[1] - members[0],
+                1,
+                "a tab joining from before the run must land flush against it"
+            );
+        });
+    });
+}
+
 // ── v2-T3: migrate group_id-as-workspace read sites to workspace_id ─────────
 
 #[test]

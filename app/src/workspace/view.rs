@@ -7719,11 +7719,67 @@ impl Workspace {
         }
         self.tabs[tab_index].group_id = group_id;
 
+        // Enforce the group-contiguity invariant that the whole tab-rendering
+        // path assumes (see `group_member_index_range`, `tab_bar_slots`, and
+        // the `take_while` run-builder in `render_vertical_tabs_panel`): a
+        // group's members must occupy a single consecutive run. When a tab
+        // joins a group whose members do not already sit adjacent to it, the
+        // membership change alone leaves a foreign tab between the newcomer and
+        // the run — so the group renders as TWO blocks with the same name. Pull
+        // the tab flush against the existing run to keep it one block.
+        if let Some(gid) = group_id {
+            self.make_group_member_contiguous(tab_index, gid, ctx);
+        }
+
         if let Some(previous_group_id) = previous_group_id {
             self.prune_empty_tab_group(previous_group_id, ctx);
         }
 
         ctx.notify();
+    }
+
+    /// Moves the tab at `tab_index` so it sits immediately adjacent to the rest
+    /// of `group_id`'s members, restoring the single-contiguous-run invariant
+    /// that tab rendering depends on. No-op when the tab is the group's only
+    /// member or is already flush against the run. Lands the tab at the near
+    /// edge of the run (front if it currently sits before the run, end if after)
+    /// so the visual jump is minimal.
+    fn make_group_member_contiguous(
+        &mut self,
+        tab_index: usize,
+        group_id: TabGroupId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        // Indices of every member EXCEPT the one we just (re)assigned, to locate
+        // the existing run the newcomer must join.
+        let others: Vec<usize> = group_member_indices(&self.tabs, group_id)
+            .filter(|&i| i != tab_index)
+            .collect();
+        let (Some(&run_first), Some(&run_last)) = (others.first(), others.last()) else {
+            // Sole member — a single tab is trivially contiguous.
+            return;
+        };
+
+        // Already flush against the run (immediately before its front or after
+        // its end): nothing to do.
+        if tab_index + 1 == run_first || tab_index == run_last + 1 {
+            return;
+        }
+
+        // Land at the near edge. `hop_tab_to_index` is remove-then-insert, so a
+        // forward move (tab before the run) targets `run_first - 1` — after the
+        // tab is removed every later index shifts down by one, placing it just
+        // before the run. A backward move (tab after the run) targets
+        // `run_last + 1`, immediately after the run.
+        let insert_at = if tab_index < run_first {
+            run_first - 1
+        } else {
+            run_last + 1
+        };
+        let insert_at = insert_at.min(self.tabs.len().saturating_sub(1));
+        if insert_at != tab_index {
+            self.hop_tab_to_index(tab_index, insert_at, ctx);
+        }
     }
 
     /// Removes a tab group from the workspace if no tabs reference it.
@@ -28754,36 +28810,32 @@ impl Workspace {
                 let unpinned_region_start =
                     leaving_pinned_group.then(|| self.pinned_boundary_index(&self.tabs));
 
-                // The bounds of the group that a tab could be dragged into.
-                let target_group_range =
-                    expanded_target.and_then(|gid| group_member_index_range(&self.tabs, gid));
-
                 // Assign the tab to the group we're dragging over (or clear its
                 // group if none). This intentionally leaves the pin untouched:
                 // a pinned tab dragged into a pinned group keeps its pin for the
                 // duration of the drag and only loses it on drop (see the
                 // `DropTab` handler).
+                //
+                // When joining a group, `assign_tab_to_group` itself pulls the
+                // tab flush against the group's existing run (see
+                // `make_group_member_contiguous`), so the group always stays one
+                // rendered container. That single source of truth replaces the
+                // old inline hop here — which computed its landing index from a
+                // range captured before the assignment and mis-handled joining
+                // from before the run (the "previous tab won't join" bug) and
+                // joining across a gap (the "duplicate group, same name" bug).
                 self.assign_tab_to_group(current_index, expanded_target, ctx);
 
-                // Hop into the target group's contiguous block so the group
-                // stays one rendered container. Vertical tab rendering only
-                // groups consecutive tabs, so leaving `current_index` outside
-                // the block would split the group across the panel. Land at the
-                // near edge: the front when entering from above/left, the end
-                // when entering from below/right.
-                if let Some((first, last)) = target_group_range {
-                    let insert_at = if current_index < first {
-                        first - 1
-                    } else {
-                        last + 1
-                    };
-                    if insert_at != current_index {
-                        self.hop_tab_to_index(current_index, insert_at, ctx);
+                // The only remaining relocation the assignment does NOT cover:
+                // a tab LEAVING a pinned group (expanded_target == None) must be
+                // pulled out of the pinned region to the first unpinned slot.
+                if expanded_target.is_none() {
+                    if let Some(target) = unpinned_region_start {
+                        // `current_index` is still valid here: the contiguity
+                        // step only runs when JOINING a group (Some target), and
+                        // this branch is the ungroup case (None target).
+                        self.move_tab_to_index(current_index, target, ctx);
                     }
-                } else if let Some(target) = unpinned_region_start {
-                    // Relocate the now-unpinned tab to the first unpinned slot
-                    // so the pinned region stays contiguous.
-                    self.move_tab_to_index(current_index, target, ctx);
                 }
                 return;
             }
