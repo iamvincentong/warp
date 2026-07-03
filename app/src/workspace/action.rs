@@ -403,6 +403,19 @@ pub enum WorkspaceAction {
         cursor_position: Vector2F,
     },
     DropGroup,
+    /// Begin dragging a workspace pill to reorder it. Carries the workspace id.
+    StartWorkspacePillDrag(TabGroupId),
+    /// Pointer moved during a workspace-pill drag.
+    DragWorkspacePill {
+        group_id: TabGroupId,
+        /// The dragged pill's painted rect.
+        position: RectF,
+        /// The cursor position while dragging the pill.
+        cursor_position: Vector2F,
+    },
+    /// Commit a workspace-pill drag (telemetry + notify; the reorder already
+    /// happened incrementally during `DragWorkspacePill`, matching `DropGroup`).
+    DropWorkspacePill,
     /// Toggles the left panel. In Code Mode V1 this toggles Warp Drive.
     /// In Code Mode V2 this toggles the left panel which contains both the project explorer and
     /// Warp Drive. This happens as explicit action from the user.
@@ -944,6 +957,7 @@ impl WorkspaceAction {
             | MoveTabRight(_)
             | DropTab
             | DropGroup
+            | DropWorkspacePill
             | RenameTab(_)
             | ResetTabName(_)
             | RenamePane(_)
@@ -1092,6 +1106,8 @@ impl WorkspaceAction {
             | StartTabDrag
             | DragGroup { .. }
             | StartGroupDrag(_)
+            | DragWorkspacePill { .. }
+            | StartWorkspacePillDrag(_)
             | ToggleLeftPanel
             | ToggleWarpDrive
             | OpenWarpDrive
