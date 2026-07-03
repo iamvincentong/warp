@@ -5232,3 +5232,82 @@ fn move_workspace_interleaved_block_tab_after_destination() {
         });
     });
 }
+
+#[test]
+fn move_workspace_preserves_active_tab() {
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let ids = make_workspaces_with_one_tab_each(workspace, ctx, 3); // [A,B,C]
+            // Make B's tab active by index.
+            let b_idx = workspace
+                .tabs
+                .iter()
+                .position(|t| t.workspace_id == Some(ids[1]))
+                .unwrap();
+            workspace.set_active_tab_index_for_test(b_idx);
+            let active_pg = workspace.tabs[b_idx].pane_group.id();
+            // Move C to front; B's active tab must still be the active one.
+            workspace.move_workspace_to_pill_index(ids[2], 0, ctx);
+            assert_eq!(
+                workspace.tabs[workspace.active_tab_index()].pane_group.id(),
+                active_pg,
+                "the same tab stays active after reorder"
+            );
+        });
+    });
+}
+
+#[test]
+fn move_workspace_does_not_cross_pinned_prefix() {
+    let _pin = FeatureFlag::PinnedTabs.override_enabled(true);
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let ids = make_workspaces_with_one_tab_each(workspace, ctx, 3); // A,B,C
+            let (a, b, c) = (ids[0], ids[1], ids[2]);
+            // `mock_workspace` seeds one unowned tab at index 0, so build the
+            // exact layout we need by surgically assigning workspace_id +
+            // pinned across the whole tab list (test-only setup, same technique
+            // as the interleaved test). Put A's tab FIRST and pin it so the
+            // pinned prefix is a real leading run of length 1; B and C follow,
+            // unpinned. Layout: [A(pinned), B, C, <seed unowned>].
+            let seed = None; // the mock's initial unowned tab keeps workspace_id None
+            let want: [Option<TabGroupId>; 4] = [Some(a), Some(b), Some(c), seed];
+            assert_eq!(workspace.tabs.len(), 4, "seed + A,B,C one each = 4");
+            for (i, w) in want.iter().enumerate() {
+                workspace.tabs[i].workspace_id = *w;
+                workspace.tabs[i].pinned = false;
+            }
+            workspace.tabs[0].pinned = true; // pin A's leading tab
+
+            let boundary_before = workspace.pinned_boundary_index(&workspace.tabs);
+            assert_eq!(boundary_before, 1, "one leading pinned tab (A) at index 0");
+            assert_eq!(workspace.ordered_workspace_ids(), vec![a, b, c]);
+
+            // Move C to workspace-index 0 (A's slot). A's first tab is index 0,
+            // which is INSIDE the pinned prefix; without the unpinned-region
+            // clamp, C's unpinned tab would splice at index 0 — before the
+            // pinned tab. The clamp must push it past the boundary.
+            workspace.move_workspace_to_pill_index(c, 0, ctx);
+
+            let boundary_after = workspace.pinned_boundary_index(&workspace.tabs);
+            assert_eq!(
+                boundary_after, 1,
+                "pinned prefix length unchanged; no unpinned tab entered it"
+            );
+            assert!(
+                workspace.tabs[0].pinned && workspace.tabs[0].workspace_id == Some(a),
+                "A's pinned tab remains first"
+            );
+            assert!(
+                !workspace.tabs[1].pinned && workspace.tabs[1].workspace_id == Some(c),
+                "C landed immediately AFTER the pinned prefix, not before it"
+            );
+        });
+    });
+}

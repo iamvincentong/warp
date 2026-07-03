@@ -5132,6 +5132,11 @@ impl Workspace {
         self.active_tab_index
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_active_tab_index_for_test(&mut self, idx: usize) {
+        self.active_tab_index = idx;
+    }
+
     pub fn is_overflow_menu_showing(&self) -> bool {
         self.show_tab_bar_overflow_menu
     }
