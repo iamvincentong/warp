@@ -1005,6 +1005,15 @@ pub struct Workspace {
     pub(crate) tab_groups: HashMap<TabGroupId, TabGroup>,
     /// Active workspace pill in the vertical-tabs drawer; `None` = ALL.
     active_workspace_id: Option<TabGroupId>,
+    /// Creation order for workspaces that have no member tab yet. A freshly
+    /// created workspace has no tab to derive its pill position from, so it
+    /// would otherwise sort last; instead we render empty workspaces first,
+    /// newest-first, using this counter. In-memory only — once a workspace
+    /// gains a tab its pill order comes from that tab's position (the derived
+    /// model), and empty workspaces rarely outlive a session. Higher = newer.
+    workspace_creation_seq: HashMap<TabGroupId, u64>,
+    /// Monotonic source for `workspace_creation_seq`; bumped per new workspace.
+    next_workspace_creation_seq: u64,
     /// Persistent per-pill mouse state for the workspace switcher strip, keyed
     /// by pill identity (`None` = the ALL pill, `Some(id)` = a workspace pill).
     /// Must persist across renders: `Hoverable::on_click` fires only when the
@@ -3346,6 +3355,8 @@ impl Workspace {
             traffic_light_mouse_states: Default::default(),
             tab_groups: HashMap::new(),
             active_workspace_id: None,
+            workspace_creation_seq: HashMap::new(),
+            next_workspace_creation_seq: 0,
             workspace_pill_mouse_states: RefCell::default(),
             workspace_add_pill_mouse_state: MouseStateHandle::default(),
             horizontal_tab_group_mouse_states: RefCell::default(),
@@ -7148,6 +7159,11 @@ impl Workspace {
         group.is_workspace = true;
         let id = group.id;
         self.tab_groups.insert(id, group);
+        // Record creation order so this empty workspace's pill renders first
+        // (newest-first) until it gains a member tab. See `ordered_workspace_ids`.
+        let seq = self.next_workspace_creation_seq;
+        self.next_workspace_creation_seq += 1;
+        self.workspace_creation_seq.insert(id, seq);
         ctx.notify();
         id
     }
@@ -7207,6 +7223,7 @@ impl Workspace {
             group.workspace_id = None;
         }
         self.tab_groups.remove(&id);
+        self.workspace_creation_seq.remove(&id);
         if self.active_workspace_id == Some(id) {
             self.active_workspace_id = None;
         }
@@ -7226,8 +7243,11 @@ impl Workspace {
             .collect()
     }
 
-    /// Workspace ids in canonical (block / pill / snapshot) order: by first-member
-    /// index in self.tabs. Empty groups sort to the end by insertion-stable order.
+    /// Workspace ids in canonical (block / pill / snapshot) order: populated
+    /// workspaces first, by their first-member index in `self.tabs`, then empty
+    /// workspaces (no member tab yet) last, OLDEST-first, so a just-created
+    /// workspace's pill renders at the end of the strip — right beside the `+`
+    /// button — and later creations append after it. See the body for the rule.
     fn ordered_workspace_ids(&self) -> Vec<TabGroupId> {
         let mut ids: Vec<TabGroupId> = self
             .tab_groups
@@ -7235,12 +7255,25 @@ impl Workspace {
             .filter(|(_, g)| g.is_workspace)
             .map(|(id, _)| *id)
             .collect();
-        // Stable order by first member tab's position (workspace axis), empty last.
+        // Ordering (pill strip, left→right after ALL):
+        //   1. Populated workspaces first, by their first member tab's position
+        //      on the workspace axis (the derived model the drag-reorder relies
+        //      on).
+        //   2. Empty workspaces (no member tab yet) last, OLDEST-first by
+        //      creation seq, so a freshly created workspace lands at the very
+        //      end of the strip (next to `+`) and each later creation appends
+        //      after the previous one. Once a workspace gains a tab it leaves
+        //      the empty bucket and rejoins the populated group by tab position.
+        // Key is `(bucket, sub_order)`: bucket 0 = populated, 1 = empty. For the
+        // empty bucket sub_order is `+seq` so lower seq (older) sorts first.
         ids.sort_by_key(|wid| {
-            self.tabs
-                .iter()
-                .position(|t| t.workspace_id == Some(*wid))
-                .unwrap_or(usize::MAX)
+            match self.tabs.iter().position(|t| t.workspace_id == Some(*wid)) {
+                Some(pos) => (0u8, pos as i64),
+                None => {
+                    let seq = self.workspace_creation_seq.get(wid).copied().unwrap_or(0);
+                    (1u8, seq as i64)
+                }
+            }
         });
         ids
     }
@@ -7706,6 +7739,22 @@ impl Workspace {
             return;
         }
 
+        // An empty workspace (no member tab) has no tab block to relocate — its
+        // pill order is derived from `workspace_creation_seq`, not tab position.
+        // Reorder by rewriting the seqs so the derived order matches the move,
+        // then bail out of the tab-relocation path below. This is the common
+        // case: a user creates workspace pills before putting tabs in them.
+        let dragged_is_empty = !self
+            .tabs
+            .iter()
+            .any(|t| t.workspace_id == Some(workspace_id));
+        if dragged_is_empty {
+            self.reorder_empty_workspace_seq(&ordered, from, to);
+            ctx.dispatch_global_action("workspace:save_app", ());
+            ctx.notify();
+            return;
+        }
+
         // Destination absolute index, in PRE-DRAIN coordinates.
         // Upward: land immediately before the destination workspace's first tab.
         // Downward: land immediately after the destination workspace's last tab.
@@ -7777,6 +7826,41 @@ impl Workspace {
         ctx.notify();
     }
 
+    /// Reorder an EMPTY workspace within the pill strip by rewriting
+    /// `workspace_creation_seq`. Empty workspaces have no member tab, so their
+    /// pill order can't be relocated via the tab Vec — it comes from the seq
+    /// map. `ordered` is the full pill order (populated first, then empties);
+    /// `from`/`to` are indices into it. We move the dragged id to `to`, then
+    /// renumber the empty subset's seqs 0,1,2,… in their new relative order so
+    /// `ordered_workspace_ids` reproduces it. Populated workspaces are
+    /// untouched (they order by tab position, ahead of every empty one).
+    fn reorder_empty_workspace_seq(
+        &mut self,
+        ordered: &[TabGroupId],
+        from: usize,
+        to: usize,
+    ) {
+        // Desired full order after moving `from` → `to`.
+        let mut desired: Vec<TabGroupId> = ordered.to_vec();
+        let moved = desired.remove(from);
+        desired.insert(to.min(desired.len()), moved);
+
+        // Renumber seqs for the empty workspaces in their new relative order.
+        // Only empties carry a meaningful seq; a populated workspace ignores it
+        // (it sorts by tab position), so skipping them here is harmless.
+        let mut next_seq = 0u64;
+        for wid in &desired {
+            let is_empty = !self.tabs.iter().any(|t| t.workspace_id == Some(*wid));
+            if is_empty {
+                self.workspace_creation_seq.insert(*wid, next_seq);
+                next_seq += 1;
+            }
+        }
+        // Keep the allocator ahead of every assigned seq so the next created
+        // workspace still lands last.
+        self.next_workspace_creation_seq = self.next_workspace_creation_seq.max(next_seq);
+    }
+
     /// Resolve the cursor to a workspace-only pill index and reorder the dragged
     /// workspace there. ALL is guarded structurally: only workspace pill rects
     /// are hit-tested, so the cursor can never resolve before the first
@@ -7803,7 +7887,8 @@ impl Workspace {
         let mut target: Option<usize> = None;
         for (idx, wid) in ordered.iter().enumerate() {
             let id = vertical_tabs::workspace_pill_position_id(*wid);
-            if let Some(rect) = ctx.element_position_by_id(id) {
+            let rect = ctx.element_position_by_id(id);
+            if let Some(rect) = rect {
                 if cursor_x >= rect.min_x() && cursor_x <= rect.max_x() {
                     // Past the midpoint counts as the slot AFTER this pill.
                     target = Some(if cursor_x > (rect.min_x() + rect.max_x()) / 2.0 {

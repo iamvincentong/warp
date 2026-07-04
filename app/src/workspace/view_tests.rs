@@ -5134,6 +5134,99 @@ fn make_workspaces_with_one_tab_each(
 }
 
 #[test]
+fn new_empty_workspaces_sort_last_oldest_first() {
+    // A freshly created workspace has no member tab, so its pill must render
+    // LAST (at the end of the strip, next to `+`). Among several empty
+    // workspaces, the oldest sorts first so each new creation appends after the
+    // previous. Once a workspace gains a tab it rejoins the populated bucket,
+    // ordered by tab position.
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // Three populated workspaces: tabs == [A, B, C], so they sort by
+            // tab position as [A, B, C].
+            let ids = make_workspaces_with_one_tab_each(workspace, ctx, 3);
+            let (a, b, c) = (ids[0], ids[1], ids[2]);
+            assert_eq!(workspace.ordered_workspace_ids(), vec![a, b, c]);
+
+            // Two EMPTY workspaces created in order D then E (no tabs added).
+            let d = workspace.new_workspace(ctx);
+            let e = workspace.new_workspace(ctx);
+            workspace.set_active_workspace_id(None, ctx);
+
+            // Populated trio unchanged, then empty ones trail oldest-first
+            // (D before E) — newest creation (E) is last, right beside `+`.
+            assert_eq!(
+                workspace.ordered_workspace_ids(),
+                vec![a, b, c, d, e],
+                "new empty workspaces trail oldest-first: [A, B, C, D, E]"
+            );
+
+            // Give D a tab: it leaves the empty bucket and rejoins the
+            // populated group by its tab position (appended after C). E, still
+            // empty, stays last.
+            workspace.set_active_workspace_id(Some(d), ctx);
+            workspace.add_terminal_tab(false, ctx);
+            workspace.set_active_workspace_id(None, ctx);
+            assert_eq!(
+                workspace.ordered_workspace_ids(),
+                vec![a, b, c, d, e],
+                "populated D rejoins by tab position (after C); empty E stays last"
+            );
+        });
+    });
+}
+
+#[test]
+fn move_empty_workspace_reorders_via_seq() {
+    // Empty workspaces (no member tab) have no tab block to relocate; their pill
+    // order comes from `workspace_creation_seq`. Dragging one must still reorder
+    // it. This is the common case — pills created before any tab is added.
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // Four EMPTY workspaces created A,B,C,D (no tabs). Order is the
+            // creation order: [A, B, C, D].
+            let a = workspace.new_workspace(ctx);
+            let b = workspace.new_workspace(ctx);
+            let c = workspace.new_workspace(ctx);
+            let d = workspace.new_workspace(ctx);
+            workspace.set_active_workspace_id(None, ctx);
+            assert_eq!(workspace.ordered_workspace_ids(), vec![a, b, c, d]);
+
+            // Drag A (index 0) to index 2. Expected: [B, C, A, D].
+            workspace.move_workspace_to_pill_index(a, 2, ctx);
+            assert_eq!(
+                workspace.ordered_workspace_ids(),
+                vec![b, c, a, d],
+                "empty A moves to index 2: [B, C, A, D]"
+            );
+
+            // Drag D (now index 3) to front (index 0). Expected: [D, B, C, A].
+            workspace.move_workspace_to_pill_index(d, 0, ctx);
+            assert_eq!(
+                workspace.ordered_workspace_ids(),
+                vec![d, b, c, a],
+                "empty D moves to front: [D, B, C, A]"
+            );
+
+            // A brand-new workspace still lands last (allocator stayed ahead).
+            let e = workspace.new_workspace(ctx);
+            workspace.set_active_workspace_id(None, ctx);
+            assert_eq!(
+                workspace.ordered_workspace_ids(),
+                vec![d, b, c, a, e],
+                "new workspace E appends last after a reorder"
+            );
+        });
+    });
+}
+
+#[test]
 fn move_workspace_upward_reorders_to_front() {
     let _g = FeatureFlag::GroupedTabs.override_enabled(true);
     App::test((), |mut app| async move {

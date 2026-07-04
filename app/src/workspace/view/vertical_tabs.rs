@@ -1274,6 +1274,16 @@ const WORKSPACE_PILL_RENAME_WIDTH: f32 = 100.;
 /// stands out. On the same `Opacity` scale as the tab-color tints in `tab.rs`.
 const WORKSPACE_PILL_ACTIVE_COLOR_OPACITY: Opacity = 55;
 const WORKSPACE_PILL_INACTIVE_COLOR_OPACITY: Opacity = 28;
+/// Vertical padding inside each workspace pill. Larger than the old value of 3
+/// so the pill is a taller, easier tap target that doesn't collide with the
+/// horizontal scrollbar below the strip.
+const WORKSPACE_PILL_VERTICAL_PADDING: f32 = 6.;
+/// Gap reserved BELOW the pill row but INSIDE the horizontal scrollable, so the
+/// overlayed scrollbar (which tracks the scrollable content's bottom edge) is
+/// separated from the pills — you can click a pill without hitting the
+/// scrollbar. This lives inside the scrollable because the scrollbar overlays
+/// the scrollable content, so outer container padding would move both together.
+const WORKSPACE_PILL_SCROLLBAR_GAP: f32 = 8.;
 const SPLIT_BUTTON_HEIGHT: f32 = SEARCH_BAR_HEIGHT;
 pub(super) const VERTICAL_TABS_ADD_TAB_POSITION_ID: &str = "vertical_tabs_add_tab_button";
 pub(super) const VERTICAL_TABS_SETTINGS_BUTTON_POSITION_ID: &str = "vertical_tabs_settings_button";
@@ -1712,7 +1722,13 @@ fn render_workspace_pill(
                 .with_width(WORKSPACE_PILL_RENAME_WIDTH)
                 .finish(),
         )
-        .with_padding(Padding::uniform(3.).with_left(8.).with_right(8.))
+        .with_padding(
+            Padding::uniform(3.)
+                .with_top(WORKSPACE_PILL_VERTICAL_PADDING)
+                .with_bottom(WORKSPACE_PILL_VERTICAL_PADDING)
+                .with_left(8.)
+                .with_right(8.),
+        )
         .with_background(internal_colors::fg_overlay_3(theme))
         .with_corner_radius(CornerRadius::with_all(CONTROL_BAR_BUTTON_RADIUS))
         .finish();
@@ -1744,7 +1760,13 @@ fn render_workspace_pill(
         };
 
         Container::new(text)
-            .with_padding(Padding::uniform(3.).with_left(8.).with_right(8.))
+            .with_padding(
+                Padding::uniform(3.)
+                    .with_top(WORKSPACE_PILL_VERTICAL_PADDING)
+                    .with_bottom(WORKSPACE_PILL_VERTICAL_PADDING)
+                    .with_left(8.)
+                    .with_right(8.),
+            )
             .with_background(background)
             .with_corner_radius(CornerRadius::with_all(CONTROL_BAR_BUTTON_RADIUS))
             .finish()
@@ -1882,11 +1904,18 @@ fn render_workspace_pills(
         app,
     ));
 
+    // Reserve a gap below the pills but INSIDE the scrollable, so the overlayed
+    // scrollbar (pinned to the scrollable content's bottom) sits clear of the
+    // pills — the pill is a clean tap target that won't catch the scrollbar.
+    let padded_row = Container::new(row.finish())
+        .with_padding(Padding::default().with_bottom(WORKSPACE_PILL_SCROLLBAR_GAP))
+        .finish();
+
     // Scroll the strip horizontally so many workspaces slide instead of
     // overflowing the panel width. Overlayed scrollbar keeps the pills full-height.
     let scrollable_row = ClippedScrollable::horizontal(
         state.pill_scroll_state.clone(),
-        row.finish(),
+        padded_row,
         ScrollbarWidth::Custom(4.),
         theme.nonactive_ui_detail().into(),
         theme.active_ui_detail().into(),
