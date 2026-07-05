@@ -4418,6 +4418,53 @@ fn delete_inactive_workspace_keeps_active() {
 }
 
 // ---------------------------------------------------------------------------
+// Task 2: Guard spurious ungroup (`should_ungroup_member`).
+
+#[test]
+fn should_ungroup_only_when_tab_leaves_member_run() {
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // Layout: [loose0, m1, m2, m3, loose4]; group = indices 1..=3.
+            while workspace.tabs.len() < 5 {
+                workspace.add_terminal_tab(false, ctx);
+            }
+            let g = TabGroup::new();
+            let gid = g.id;
+            workspace.tab_groups.insert(gid, g);
+            for i in 1..=3 {
+                workspace.tabs[i].group_id = Some(gid);
+            }
+            let tabs = &workspace.tabs;
+            // Member at index 2 (inside the run) with transient expanded_target None:
+            // reordering to an edge slot must NOT ungroup.
+            assert!(
+                !Workspace::should_ungroup_member(2, Some(gid), None, tabs),
+                "a member still inside its group's index run must not ungroup on a transient None target"
+            );
+            // A member whose index sits OUTSIDE the run (e.g. index 0, already
+            // dragged clear above the group) SHOULD ungroup on a None target.
+            assert!(
+                Workspace::should_ungroup_member(0, Some(gid), None, tabs),
+                "a member dragged clear of its run ungroups on a None target"
+            );
+            // Non-member (source_group None) is never an "ungroup member" case.
+            assert!(
+                !Workspace::should_ungroup_member(0, None, None, tabs),
+                "a loose tab is not a group member, so this predicate is false"
+            );
+            // A real join target (Some) is never an ungroup.
+            assert!(
+                !Workspace::should_ungroup_member(2, Some(gid), Some(gid), tabs),
+                "resolving to a group target is a join/stay, not an ungroup"
+            );
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Task 4: ALL-view drag guard (`ws_drag_rejected`).
 //
 // The guard's decision logic is tested directly against `ws_drag_rejected`,

@@ -29042,7 +29042,14 @@ impl Workspace {
             let pinned_into_unpinned_group =
                 was_pinned && expanded_target.is_some() && !target_group_pinned;
 
-            if expanded_target != source_group && !pinned_into_unpinned_group {
+            // Skip the membership branch for a spurious ungroup: a member drifting
+            // to an edge slot WITHIN its own group briefly resolves
+            // `expanded_target = None` (its midpoint leaves the inset accept band),
+            // but it has not left the block — let the reorder path below handle it.
+            let is_spurious_ungroup = expanded_target.is_none()
+                && source_group.is_some()
+                && !Self::should_ungroup_member(current_index, source_group, expanded_target, &self.tabs);
+            if expanded_target != source_group && !pinned_into_unpinned_group && !is_spurious_ungroup {
                 // v2 prohibition: a drag may not move a tab into a group that
                 // belongs to a DIFFERENT workspace than the tab. Ungroup
                 // (expanded_target == None) is always allowed. A loose tab
@@ -29281,6 +29288,32 @@ impl Workspace {
         }
         let (first, last) = group_member_index_range(tabs, neighbor_group)?;
         Some(if current_index < first { last } else { first })
+    }
+
+    /// Whether a drag should ungroup the dragged tab. Only true when the tab IS a
+    /// group member (`source_group` is `Some`), the resolved hover target is `None`
+    /// (cursor left the group's accept band), AND the tab's own index is OUTSIDE
+    /// its group's member run — meaning it genuinely left the block, not merely
+    /// drifted to an edge slot while reordering WITHIN the group. This stops the
+    /// "can't reorder within a group" bug, where reaching a first/last slot pushed
+    /// the midpoint out of the inset accept band and ejected the tab.
+    fn should_ungroup_member(
+        current_index: usize,
+        source_group: Option<TabGroupId>,
+        expanded_target: Option<TabGroupId>,
+        tabs: &[TabData],
+    ) -> bool {
+        let Some(gid) = source_group else {
+            return false; // not a member → nothing to ungroup
+        };
+        if expanded_target.is_some() {
+            return false; // resolving to a group target is a join/stay
+        }
+        // `expanded_target` is None here. Ungroup only if the tab left its run.
+        match group_member_index_range(tabs, gid) {
+            Some((first, last)) => current_index < first || current_index > last,
+            None => true, // group no longer exists / tab already detached
+        }
     }
 
     /// Y-axis variant of `calculate_updated_tab_index` for vertical tab layout.
