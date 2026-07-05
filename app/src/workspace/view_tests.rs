@@ -4550,6 +4550,28 @@ fn all_view_allows_ungrouped_into_group() {
 }
 
 #[test]
+fn allows_loose_tab_into_workspace_group() {
+    // Regression: a LOOSE tab (workspace None) dragged into a group owned by a
+    // specific workspace must be ALLOWED — the tab adopts the group's workspace
+    // on join (see `assign_tab_to_group`). The old `group.workspace_id != tab_ws`
+    // check rejected this (`Some(ws) != None`), which was the bug behind
+    // "can't drag a tab into a group inside a dedicated workspace".
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let a = workspace.new_workspace(ctx);
+            let a_group = insert_group_in_workspace(workspace, Some(a));
+            assert!(
+                !workspace.ws_drag_rejected(None, Some(a_group)),
+                "a loose (None) tab may join a group owned by a workspace; it adopts that workspace"
+            );
+        });
+    });
+}
+
+#[test]
 fn all_view_allows_same_workspace_group_join() {
     // v2: a tab in workspace A joining a group also in workspace A is allowed.
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);

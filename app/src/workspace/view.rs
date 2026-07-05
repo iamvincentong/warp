@@ -7138,8 +7138,19 @@ impl Workspace {
 
     /// Creates a normalized (pinned=false, collapsed=false) `TabGroup`, inserts it
     /// into `self.tab_groups`, and returns its id.
-    /// Reject a drag whose drop would set the tab's group_id to a group in a
-    /// DIFFERENT workspace than the tab. None target (ungroup) is always allowed.
+    /// Reject a drag whose drop would move a tab that already belongs to a
+    /// specific workspace INTO a group owned by a DIFFERENT workspace. This
+    /// stops cross-workspace pollution in the ALL view (where tabs from several
+    /// workspaces coexist).
+    ///
+    /// A LOOSE tab (`workspace_id == None`) is always allowed to join: it has no
+    /// workspace of its own, so joining a group simply adopts that group's
+    /// workspace (see `assign_tab_to_group`, which sets the tab's workspace to
+    /// the group's on join). Rejecting loose tabs here was the bug behind
+    /// "can't drag a tab into a group inside a dedicated workspace" — the tab
+    /// being dragged in is loose, the group is owned by the active workspace,
+    /// and the old `!=` check rejected the very join `assign_tab_to_group` was
+    /// built to handle. A `None` target (ungroup) is likewise always allowed.
     fn ws_drag_rejected(
         &self,
         tab_workspace_id: Option<TabGroupId>,
@@ -7148,8 +7159,12 @@ impl Workspace {
         if !FeatureFlag::GroupedTabs.is_enabled() {
             return false;
         }
+        // A loose tab adopts the target group's workspace on join — never reject.
+        let Some(tab_ws) = tab_workspace_id else {
+            return false;
+        };
         match target_group_id.and_then(|gid| self.tab_groups.get(&gid)) {
-            Some(group) => group.workspace_id != tab_workspace_id,
+            Some(group) => group.workspace_id != Some(tab_ws),
             None => false,
         }
     }
@@ -29030,7 +29045,9 @@ impl Workspace {
             if expanded_target != source_group && !pinned_into_unpinned_group {
                 // v2 prohibition: a drag may not move a tab into a group that
                 // belongs to a DIFFERENT workspace than the tab. Ungroup
-                // (expanded_target == None) is always allowed.
+                // (expanded_target == None) is always allowed. A loose tab
+                // (workspace None) adopts the target group's workspace, so it is
+                // never rejected — see `ws_drag_rejected`.
                 if self.ws_drag_rejected(self.tabs[current_index].workspace_id, expanded_target) {
                     return;
                 }
