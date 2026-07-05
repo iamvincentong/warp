@@ -29646,11 +29646,11 @@ impl Workspace {
     /// Swaps the group's entire member block with its preceding/following
     /// neighbor when the active anchor crosses the neighbor's swap threshold.
     ///
-    /// Anchors are asymmetric for an expanded group: swaps toward the start
-    /// (left/up) use `cursor_position`, swaps toward the end (right/down) use the
-    /// group's center. The split also gives swap/un-swap hysteresis that prevents
-    /// constantly swapping back and forth. A collapsed group is one tab wide, so
-    /// both directions use its center instead.
+    /// Anchors: a vertical expanded group uses the cursor for both directions (symmetric);
+    /// a horizontal expanded group keeps the cursor toward the start and the group center
+    /// toward the end; a collapsed group uses the center for both. This split gives
+    /// swap/un-swap hysteresis that prevents constantly swapping back and forth. See
+    /// `group_drag_anchors`.
     pub(crate) fn on_group_drag(
         &mut self,
         group_id: TabGroupId,

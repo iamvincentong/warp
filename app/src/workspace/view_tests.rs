@@ -5570,4 +5570,8 @@ fn group_drag_anchors_are_symmetric_when_expanded_vertical() {
     // Collapsed: one row, both use the center (cursor ~= center anyway).
     let (cs, ce) = Workspace::group_drag_anchors(true, true, 100.0, 250.0);
     assert_eq!((cs, ce), (250.0, 250.0), "collapsed uses center for both");
+
+    // Horizontal expanded: preserve the prior asymmetry (cursor toward start, center toward end).
+    let (hs, he) = Workspace::group_drag_anchors(false, false, 100.0, 250.0);
+    assert_eq!((hs, he), (100.0, 250.0), "horizontal expanded keeps (cursor, center)");
 }
