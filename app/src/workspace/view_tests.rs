@@ -5552,3 +5552,22 @@ fn block_hop_target_hops_expanded_group() {
         });
     });
 }
+
+#[test]
+fn group_drag_anchors_are_symmetric_when_expanded_vertical() {
+    // Expanded + vertical: both anchors must be the cursor, so swap-up and
+    // swap-down trigger symmetrically. (Regression for the directional
+    // "group won't drag past a tab one way" bug.)
+    let (start, end) = Workspace::group_drag_anchors(
+        /* is_vertical */ true,
+        /* collapsed */ false,
+        /* cursor_anchor */ 100.0,
+        /* center_anchor */ 250.0,
+    );
+    assert_eq!(start, 100.0, "start anchor uses the cursor");
+    assert_eq!(end, 100.0, "end anchor ALSO uses the cursor (symmetric)");
+
+    // Collapsed: one row, both use the center (cursor ~= center anyway).
+    let (cs, ce) = Workspace::group_drag_anchors(true, true, 100.0, 250.0);
+    assert_eq!((cs, ce), (250.0, 250.0), "collapsed uses center for both");
+}

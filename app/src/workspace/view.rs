@@ -29618,6 +29618,31 @@ impl Workspace {
         self.neighbor_drag_rect(neighbor_index, is_vertical, ctx)
     }
 
+    /// The (start, end) swap anchors for a group-block drag. An EXPANDED group in
+    /// the vertical panel uses the CURSOR for both directions so swap-up and
+    /// swap-down trigger symmetrically — using the block's center for one side made
+    /// that direction require dragging much farther (the group grab point sits near
+    /// the top, far from center), which broke dragging a group past a tab in one
+    /// direction. A collapsed group is one row, so cursor ~= center and both use
+    /// the center. Horizontal keeps the existing per-direction thresholds and is
+    /// unaffected here.
+    fn group_drag_anchors(
+        is_vertical: bool,
+        collapsed: bool,
+        cursor_anchor: f32,
+        center_anchor: f32,
+    ) -> (f32, f32) {
+        if collapsed {
+            (center_anchor, center_anchor)
+        } else if is_vertical {
+            (cursor_anchor, cursor_anchor)
+        } else {
+            // Horizontal expanded: preserve the prior asymmetry (cursor toward the
+            // start, center toward the end) that the horizontal thresholds rely on.
+            (cursor_anchor, center_anchor)
+        }
+    }
+
     /// Swaps the group's entire member block with its preceding/following
     /// neighbor when the active anchor crosses the neighbor's swap threshold.
     ///
@@ -29653,13 +29678,8 @@ impl Workspace {
         } else {
             cursor_position.x()
         };
-        // Expanded: cursor leads toward the start, center toward the end.
-        // Collapsed groups are one tab wide, so both directions use the center.
-        let (start_anchor, end_anchor) = if group_collapsed {
-            (center_anchor, center_anchor)
-        } else {
-            (cursor_anchor, center_anchor)
-        };
+        let (start_anchor, end_anchor) =
+            Self::group_drag_anchors(is_vertical, group_collapsed, cursor_anchor, center_anchor);
 
         let swap_before_threshold = |rect: RectF, neighbor_is_group: bool| -> f32 {
             if is_vertical {
