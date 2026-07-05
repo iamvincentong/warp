@@ -5465,3 +5465,43 @@ fn move_workspace_order_is_pure_function_of_tab_vec() {
         });
     });
 }
+
+#[test]
+fn block_hop_target_hops_expanded_group() {
+    let _g = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            // 5 tabs: [loose, m1, m2, m3, loose]. Indices 1..=3 form one EXPANDED group.
+            while workspace.tabs.len() < 5 {
+                workspace.add_terminal_tab(false, ctx);
+            }
+            let g = TabGroup::new(); // collapsed = false by construction (expanded)
+            let gid = g.id;
+            workspace.tab_groups.insert(gid, g);
+            for i in 1..=3 {
+                workspace.tabs[i].group_id = Some(gid);
+            }
+            let tabs = &workspace.tabs;
+            // Dragging loose tab 0 DOWN: new_index would be 1 (first member) -> hop to `last` (3).
+            assert_eq!(
+                Workspace::block_hop_target(tabs, 0, 1, None),
+                Some(3),
+                "loose tab moving down into an expanded group hops to its last member index"
+            );
+            // Dragging loose tab 4 UP: new_index would be 3 (last member) -> hop to `first` (1).
+            assert_eq!(
+                Workspace::block_hop_target(tabs, 4, 3, None),
+                Some(1),
+                "loose tab moving up into an expanded group hops to its first member index"
+            );
+            // A member dragged within its OWN group is NOT a block-hop (dragged_group == neighbor group).
+            assert_eq!(
+                Workspace::block_hop_target(tabs, 1, 2, Some(gid)),
+                None,
+                "same-group neighbor is a normal swap, not a block hop"
+            );
+        });
+    });
+}

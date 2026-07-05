@@ -29117,24 +29117,17 @@ impl Workspace {
                 return;
             }
 
-            // Prevent dropping into a collapsed group: if the swap target is a
-            // collapsed-group member the dragged tab doesn't belong to, hop
-            // past the whole block instead of swapping into it.
+            // If the swap target belongs to a group the dragged tab is NOT part
+            // of, hop past the WHOLE block instead of swapping one slot into it.
+            // This applies to collapsed AND expanded groups: without it, a
+            // single swap cannot traverse a multi-tab group (the "can't drag
+            // past a group" / "loose tab won't cleanly join" bugs).
             let dragged_group = self.tabs[current_index].group_id;
-            let neighbor_collapsed_group = self
-                .tabs
-                .get(new_index)
-                .and_then(|t| t.group_id)
-                .filter(|gid| {
-                    Some(*gid) != dragged_group
-                        && self.tab_groups.get(gid).is_some_and(|g| g.collapsed)
-                });
-            if let Some(group_id) = neighbor_collapsed_group {
-                if let Some((first, last)) = group_member_index_range(&self.tabs, group_id) {
-                    let insert_at = if current_index < first { last } else { first };
-                    self.hop_tab_to_index(current_index, insert_at, ctx);
-                    return;
-                }
+            if let Some(insert_at) =
+                Self::block_hop_target(&self.tabs, current_index, new_index, dragged_group)
+            {
+                self.hop_tab_to_index(current_index, insert_at, ctx);
+                return;
             }
 
             // LAST check before the swap — after the pinned-mismatch return and the
@@ -29267,6 +29260,27 @@ impl Workspace {
         }
 
         current_index
+    }
+
+    /// When the reorder's swap target (`new_index`) belongs to a group the dragged
+    /// tab is NOT a member of, return the index to hop the dragged tab to so it
+    /// clears the WHOLE block in one move (before the block if moving up, after it
+    /// if moving down). Returns `None` for a same-group neighbor (an ordinary
+    /// swap) or an ungrouped neighbor. Works for collapsed AND expanded groups —
+    /// expanded groups previously had no hop, so a single swap could not traverse
+    /// them (the "can't drag past a group" bug).
+    fn block_hop_target(
+        tabs: &[TabData],
+        current_index: usize,
+        new_index: usize,
+        dragged_group: Option<TabGroupId>,
+    ) -> Option<usize> {
+        let neighbor_group = tabs.get(new_index).and_then(|t| t.group_id)?;
+        if Some(neighbor_group) == dragged_group {
+            return None; // same group → normal swap, handled by caller
+        }
+        let (first, last) = group_member_index_range(tabs, neighbor_group)?;
+        Some(if current_index < first { last } else { first })
     }
 
     /// Y-axis variant of `calculate_updated_tab_index` for vertical tab layout.
